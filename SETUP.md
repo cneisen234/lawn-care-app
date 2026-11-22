@@ -101,12 +101,26 @@ Until this is done, a stand-in plays Stripe's part (Get paid, paying an invoice)
 Done once a test member finishes **Get paid** on Stripe's form and a test client pays an invoice with Stripe's test card.
 
 ### M5: Google Maps Platform keys (Step 15)
-1. <https://console.cloud.google.com> → a project for the App → **Billing** (with a budget alert).
-2. **APIs & Services → Library:** enable **Maps JavaScript API**, **Geocoding API**, **Routes API**.
-3. **Credentials → Create API key** twice: a browser key restricted to Pilot Light's address (Maps JavaScript), a server key restricted to Geocoding + Routes.
-4. Into Pilot Light's `.env.local` as `GOOGLE_MAPS_BROWSER_KEY` / `GOOGLE_MAPS_SERVER_KEY`.
+The Maps key for **Pilot Light** (its Estimates add-on, for every business that measures on a map, not just the App): the satellite map on the New estimate page and finding an address's spot on the map. It's the existing **Maps Platform API Key** in **Pilot Light's Google Cloud project, Kindling Digital** (`kindling-digital-1788018350761`); no new project, no new key. About 5 minutes.
 
-Done once an address geocodes and the map loads.
+1. **Pilot Light's project.** Go to <https://console.cloud.google.com>, signed in as Kindling. Project picker (top left) → **Kindling Digital**, so it's the one showing.
+2. **Billing** (Google won't turn on Maps without a card on the project, even inside the free monthly amount). Menu ☰ → **Billing**. If it says the project has no billing account, **Link a billing account** (or **Create account**, then link it); if one is already linked, leave it. Then **Billing → Budgets & alerts → Create budget**: name **Maps**, amount **$25** a month, alerts at **50%, 90% and 100%**, emailed to you. A budget only warns; it never stops anything.
+3. **Turn on the two services.** Menu ☰ → **APIs & Services → Library**. Search **Maps JavaScript API** → open it → **Enable**. Back to the Library, search **Geocoding API** → open it → **Enable**. (If Google shows a "Get started with Google Maps Platform" setup screen and offers to make a key, you can close it: the keys are made in the next steps.)
+4. **The key.** Use the project's existing **Maps Platform API Key** (user, 2026-11-19: no separate keys): <https://console.cloud.google.com/apis/credentials?project=kindling-digital-1788018350761> → **Show key** on that row → copy it.
+5. **Into Pilot Light** (never paste a key into the chat):
+   - Locally: open `pilot-light/.env.local` and add one line: `GOOGLE_MAPS_API_KEY=` followed by that key. Save.
+   - Live: Vercel → the **pilot-light** project → **Settings → Environment Variables** → add `GOOGLE_MAPS_API_KEY` with the same key, for **Production** (and Preview if you use it) → then redeploy (or push) so it picks them up.
+6. Tell Claude it's in. Claude restarts Pilot Light's test server, checks the map loads on New estimate, draws and saves a test measurement, and gives the one property without a spot its location.
+
+Done once the map loads on New estimate at phone width, a drawn lawn saves with its square feet, and a new property gets its spot on its own.
+
+### M5a: Google reCAPTCHA v3 keys (Step 14)
+The invisible bot check on each operator's request form and on starting a chat (on their pages and their own websites). Until both keys are in, the form and chat work without it.
+1. <https://www.google.com/recaptcha/admin/create>, signed in as Kindling → Label **Pilot Light**, type **Score based (v3)**, domains: the App's domain, `pilotlight.kindlingdigital.org` (and `localhost` for testing). If it asks for a Google Cloud project, pick **Kindling Digital** (Pilot Light's; no new project).
+2. Open the new key's **Settings** → untick **Verify the origin of reCAPTCHA solutions** (the App and Pilot Light check each page's address themselves, so it works on operators' own websites), Save.
+3. Into the App's `.env.local` and Vercel as `RECAPTCHA_SITE_KEY` / `RECAPTCHA_SECRET_KEY`, and the same two into Pilot Light's (local and Vercel). In Pilot Light they turn on the check for **every** business's website chat, clients' included (decided 2026-11-19).
+
+Done once a request and a new chat go through with the keys in, and a request with a made-up token is refused.
 
 ### M6: Name & domain (Step 20)
 Choose the product name and buy the domain; tell Claude both. Claude updates the wordmark, metadata, emails and `plan.md`.

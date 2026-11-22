@@ -182,7 +182,17 @@ async function attack(tables: string[], me: { id: string; name: string }, other:
 
     const own = await c.query("update members set business_name = business_name");
     check(`${me.name}: can change their own business details`, own.rowCount === 1);
-    for (const column of ["comped = true", "subscription_status = 'active'", "status = 'active'", "email = 'x@example.com'", "stripe_account_id = 'acct_x'", "payouts_enabled = true", "next_invoice_number = 1"]) {
+    const chat = await c.query("update members set customer_chat = customer_chat");
+    check(`${me.name}: can choose their own chat`, chat.rowCount === 1);
+    check(`${me.name}: can't choose a chat that doesn't exist`, /members_customer_chat_check/.test(await refused(c, "update members set customer_chat = 'everyone'")));
+    const otherChat = await c.query("update members set customer_chat = 'lena' where id = $1", [other.id]);
+    check(`${me.name}: can't choose another member's chat`, otherChat.rowCount === 0);
+    const site = await c.query("update members set website_url = website_url");
+    check(`${me.name}: can set their own website`, site.rowCount === 1);
+    check(`${me.name}: can't set a website that isn't just an address`, /members_website_url_check/.test(await refused(c, "update members set website_url = 'javascript:alert(1)'")));
+    const otherSite = await c.query("update members set website_url = 'https://evil.example' where id = $1", [other.id]);
+    check(`${me.name}: can't set another member's website`, otherSite.rowCount === 0);
+    for (const column of ["comped = true", "subscription_status = 'active'", "status = 'active'", "email = 'x@example.com'", "stripe_account_id = 'acct_x'", "payouts_enabled = true", "next_invoice_number = 1", "page_slug = 'stolen'"]) {
       check(`${me.name}: can't set their own ${column.split(" ")[0]}`, /permission denied/.test(await refused(c, `update members set ${column}`)));
     }
     check(`${me.name}: can't add or remove a member`, /permission denied/.test(await refused(c, "insert into members (business_name, email) values ('x', 'x@example.com')")) && /permission denied/.test(await refused(c, "delete from members")));

@@ -41,6 +41,7 @@ import {
   pgEnum,
   pgTable,
   text,
+  time,
   timestamp,
   unique,
   uuid,
@@ -57,7 +58,8 @@ export const clientStatus = pgEnum("client_status", ["active", "archived"]);
 export const servicePricing = pgEnum("service_pricing", ["hourly", "per_visit", "per_sqft"]);
 export const scheduleCadence = pgEnum("schedule_cadence", ["weekly", "biweekly", "every_n_days", "monthly"]);
 export const quoteRequestStatus = pgEnum("quote_request_status", ["new", "contacted", "quoted", "declined"]);
-export const jobStatus = pgEnum("job_status", ["quoted", "scheduled", "in_progress", "done", "invoiced", "canceled"]);
+// approved / declined: the client's answer to a quote, from its page (plan.md Step 14: approved with an e-signature).
+export const jobStatus = pgEnum("job_status", ["quoted", "approved", "declined", "scheduled", "in_progress", "done", "invoiced", "canceled"]);
 export const photoKind = pgEnum("photo_kind", ["before", "after"]);
 export const invoiceStatus = pgEnum("invoice_status", ["draft", "ready", "sent", "overdue", "paid", "void"]);
 // voided: a payment recorded by hand and taken back (entered by mistake); it no longer counts. Never a card payment.
@@ -78,6 +80,21 @@ export const members = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     businessName: text("business_name").notNull(),
+    /**
+     * Their request page's address, /request/<page_slug> (plan.md Step 14b), made from their business name when
+     * they're added (the trigger in drizzle/0004), then kept: it's on their flyers and posts.
+     */
+    pageSlug: text("page_slug").unique(),
+    /**
+     * The chat on their pages (plan.md Step 14c), their own choice in Pilot Light's Settings: off, on with them
+     * answering, or on with Lena answering. Off until they choose.
+     */
+    customerChat: text("customer_chat", { enum: ["off", "chat", "lena"] }).notNull().default("off"),
+    /**
+     * Their own website's address, if they have one (plan.md Step 14d), set by them in Pilot Light's Settings: the
+     * chat's line on that site is accepted from this address only. Just the address (https://example.com).
+     */
+    websiteUrl: text("website_url"),
     contactName: text("contact_name"),
     /** Their sign-in email (stored lowercase); Pilot Light's member login uses it. */
     email: text("email").notNull(),
@@ -292,6 +309,9 @@ export const jobs = pgTable(
     clientEmail: text("client_email"),
     status: jobStatus("status").notNull().default("scheduled"),
     scheduledFor: date("scheduled_for"),
+    /** The arrival window promised to the client, when there is one (empty = any time that day). Route plans around it. */
+    arriveFrom: time("arrive_from"),
+    arriveBy: time("arrive_by"),
     /** Stamped by the status change to in_progress (first time) and to done (Pilot Light map stamps). */
     startedAt: timestamp("started_at", { withTimezone: true }),
     completedAt: timestamp("completed_at", { withTimezone: true }),
@@ -303,6 +323,11 @@ export const jobs = pgTable(
     weatherNote: text("weather_note"),
     /** For a quoted job: the price quoted. */
     quoteCents: integer("quote_cents"),
+    /** The client's e-signature approving the quote: the full name they typed, the email it was sent to, and when. */
+    quoteSignedName: text("quote_signed_name"),
+    quoteSignedEmail: text("quote_signed_email"),
+    /** When the client approved or declined the quote. */
+    quoteAnsweredAt: timestamp("quote_answered_at", { withTimezone: true }),
     notes: text("notes"),
     ...timestamps,
   },

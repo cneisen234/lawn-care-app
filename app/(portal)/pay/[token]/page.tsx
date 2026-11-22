@@ -8,7 +8,7 @@ import { connection } from "next/server";
 import { standInPayView } from "@/lib/payments";
 import { PayForm } from "@/app/stand-in/forms";
 
-export const metadata = { robots: { index: false } };
+export const metadata = { title: "Pay", robots: { index: false } };
 
 const money = (cents: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(cents / 100);
 
@@ -33,13 +33,16 @@ async function Pay({ params }: { params: Promise<{ token: string }> }) {
           Paid in full. Thank you!
         </p>
       )}
+      <a href={view.invoiceHref} className="mt-4 inline-block text-sm font-semibold text-[var(--forest)] underline">
+        Back to your invoice
+      </a>
     </section>
   );
 }
 
 export default function Page({ params }: PageProps<"/pay/[token]">) {
   return (
-    <div className="px-4 py-12">
+    <div>
       <Suspense fallback={<div className="mx-auto h-64 w-full max-w-md" />}>
         <Pay params={params} />
       </Suspense>

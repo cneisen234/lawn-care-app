@@ -7,7 +7,7 @@ import { connection } from "next/server";
 import { standInGetPaidView } from "@/lib/payments";
 import { FinishSetup } from "@/app/stand-in/forms";
 
-export const metadata = { robots: { index: false } };
+export const metadata = { title: "Get paid", robots: { index: false } };
 
 async function Setup({ params }: { params: Promise<{ token: string }> }) {
   // Per visit: the link's expiry is checked against the time now.
@@ -26,7 +26,7 @@ async function Setup({ params }: { params: Promise<{ token: string }> }) {
 
 export default function Page({ params }: PageProps<"/get-paid/[token]">) {
   return (
-    <div className="px-4 py-12">
+    <div>
       <Suspense fallback={<div className="mx-auto h-48 w-full max-w-md" />}>
         <Setup params={params} />
       </Suspense>

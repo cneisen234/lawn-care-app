@@ -70,3 +70,19 @@ export function verifyWidgetKey(secret: string, businessId: string, key: string)
   const given = Buffer.from(key);
   return given.length === expected.length && timingSafeEqual(given, expected);
 }
+
+/**
+ * Which member a page's chat is for (a SaaS product's member, e.g. one operator of a lawn-care app; their pages
+ * on the product's site): signed with the site's secret beside the chat key, so Pilot Light opens that member's
+ * chat only for a page their own site made, and a visitor can't swap in another member.
+ */
+export function memberWidgetKey(secret: string, businessId: string, memberId: string): string {
+  return createHmac("sha256", secret).update(`lena-widget-member.v1.${businessId}.${memberId}`).digest("base64url");
+}
+
+/** Pilot Light's side: is this the member key the site would put on the chat for this member? */
+export function verifyMemberWidgetKey(secret: string, businessId: string, memberId: string, key: string): boolean {
+  const expected = Buffer.from(memberWidgetKey(secret, businessId, memberId));
+  const given = Buffer.from(key);
+  return given.length === expected.length && timingSafeEqual(given, expected);
+}

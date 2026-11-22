@@ -72,7 +72,8 @@ export const invoiceRemind: SiteActionHandler = async (req) => {
   await send("payment_reminder", m, to, reminderEmail(sender(m), { number: inv.number, totalCents: inv.totalCents, dueOn: inv.dueOn }, portalLink("invoice", inv.id)));
   await db
     .update(clientInvoices)
-    .set({ remindersSent: count, lastReminderAt: new Date(), updatedAt: new Date() })
+    // Its link works whatever came before (the copy kept of the link, as when the invoice itself is emailed).
+    .set({ remindersSent: count, lastReminderAt: new Date(), portalTokenHash: tokenHash(portalToken("invoice", inv.id)), updatedAt: new Date() })
     .where(and(eq(clientInvoices.id, inv.id), eq(clientInvoices.memberId, inv.memberId)));
   return { message: `reminded ${client?.name ?? to.email} about invoice #${inv.number}` };
 };

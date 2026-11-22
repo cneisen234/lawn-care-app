@@ -4,6 +4,7 @@
 // and inline styles, because that's what email clients render.
 
 import { site } from "@/lib/site";
+import { day, money, period } from "@/lib/format";
 
 export type Sender = { businessName: string; logoUrl: string | null };
 export type Row = { label: string; value: string };
@@ -17,14 +18,7 @@ const sentence = (s: string) => (/[.!?]$/.test(s) ? s : `${s}.`);
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 
-export const money = (cents: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(cents / 100);
-
-/** "Dec 16" (this year) or "Dec 16, 2027": a calendar day as written, never moved by a time zone. */
-export function day(ymd: string): string {
-  const [y, m, d] = ymd.slice(0, 10).split("-").map(Number);
-  const sameYear = y === new Date().getFullYear();
-  return new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric", ...(sameYear ? {} : { year: "numeric" }) }).format(new Date(Date.UTC(y, m - 1, d)));
-}
+export { money, day } from "@/lib/format";
 
 function card(from: Sender, title: string, rows: Row[], button: { label: string; href: string }): string {
   const logo = from.logoUrl && /^https:\/\//.test(from.logoUrl) ? `<img src="${esc(from.logoUrl)}" alt="" width="48" height="48" style="display:block;width:48px;height:48px;border-radius:10px;object-fit:cover;margin:0 0 12px 0">` : "";
@@ -76,17 +70,8 @@ const rendered = (subject: string, from: Sender, title: string, rows: Row[], but
 });
 
 export function invoiceEmail(from: Sender, inv: { number: number; totalCents: number; dueOn: string | null; periodStart: string | null; periodEnd: string | null }, link: string): Rendered {
-  // "Nov 1–30" within a month, "Nov 24 – Dec 7" across two, one day as itself.
-  const sameMonth = inv.periodStart && inv.periodEnd && inv.periodStart.slice(0, 7) === inv.periodEnd.slice(0, 7);
-  const period =
-    inv.periodStart && inv.periodEnd
-      ? inv.periodStart === inv.periodEnd
-        ? day(inv.periodStart)
-        : sameMonth
-          ? `${day(inv.periodStart)}–${Number(inv.periodEnd.slice(8, 10))}`
-          : `${day(inv.periodStart)} – ${day(inv.periodEnd)}`
-      : null;
-  const rows: Row[] = [{ label: "Amount due", value: money(inv.totalCents) }, ...(inv.dueOn ? [{ label: "Due", value: day(inv.dueOn) }] : []), ...(period ? [{ label: "For", value: period }] : [])];
+  const covers = period(inv.periodStart, inv.periodEnd);
+  const rows: Row[] = [{ label: "Amount due", value: money(inv.totalCents) }, ...(inv.dueOn ? [{ label: "Due", value: day(inv.dueOn) }] : []), ...(covers ? [{ label: "For", value: covers }] : [])];
   return rendered(`Invoice #${inv.number} from ${from.businessName}`, from, `Invoice #${inv.number}`, rows, { label: "View invoice", href: link });
 }
 

@@ -1,8 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Zilla_Slab, Caveat, Nunito_Sans } from "next/font/google";
 import "./globals.css";
-import Navigation from "@/components/Navigation";
-import Footer from "@/components/Footer";
 import { site } from "@/lib/site";
 
 // Sturdy slab serif — hero, wordmark + all headings. Honest, established, hardworking.
@@ -43,11 +41,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       lang="en"
       className={`${zilla.variable} ${caveat.variable} ${nunito.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col">
-        <Navigation />
-        <main className="flex-1">{children}</main>
-        <Footer />
-      </body>
+      {/* Each part of the site has its own frame: the marketing pages their menu and footer (app/(site)), the pages a
+          member's customers open (invoices, quotes, requests) the member's own name and logo (app/(portal)). */}
+      <body className="min-h-full flex flex-col">{children}</body>
     </html>
   );
 }

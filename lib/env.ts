@@ -35,6 +35,9 @@ const schema = z.object({
   STRIPE_SECRET_KEY: optionalKey,
   STRIPE_PUBLISHABLE_KEY: optionalKey,
   STRIPE_CONNECT_WEBHOOK_SECRET: optionalKey, // the signing secret of the webhook endpoint for connected accounts
+  // Gate M5a: Google reCAPTCHA v3 (the request form, plan.md Step 14b). Both or neither.
+  RECAPTCHA_SITE_KEY: optionalKey,
+  RECAPTCHA_SECRET_KEY: optionalKey,
   // Optional: who the emails come from until the App's own sending domain (M8). Defaults to Kindling's domain.
   EMAIL_FROM: optionalKey,
   // Set by Vercel on its own: the site's production address (the custom domain once it's added)
@@ -113,6 +116,17 @@ export function getStripe(): StripeKeys | null {
   if (!webhookSecret.startsWith("whsec_")) throw new InvalidEnvError("STRIPE_CONNECT_WEBHOOK_SECRET", "not a webhook signing secret (it starts with whsec_)", "M4");
   if (secretKey.startsWith("sk_test_") !== publishableKey.startsWith("pk_test_")) throw new InvalidEnvError("STRIPE_PUBLISHABLE_KEY", "from the other mode (test and live keys can't be mixed)", "M4");
   return { secretKey, publishableKey, webhookSecret };
+}
+
+export type RecaptchaKeys = { siteKey: string; secretKey: string };
+
+/** The App's reCAPTCHA v3 keys (gate M5a), or null before they exist: then the request form has no bot check yet. */
+export function getRecaptcha(): RecaptchaKeys | null {
+  const { RECAPTCHA_SITE_KEY: siteKey, RECAPTCHA_SECRET_KEY: secretKey } = env;
+  if (!siteKey && !secretKey) return null;
+  if (!siteKey) throw new MissingEnvError("RECAPTCHA_SITE_KEY", "M5a");
+  if (!secretKey) throw new MissingEnvError("RECAPTCHA_SECRET_KEY", "M5a");
+  return { siteKey, secretKey };
 }
 
 /** Whether each gate's values are present, without throwing (for status checks). */

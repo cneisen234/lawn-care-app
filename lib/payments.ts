@@ -16,6 +16,7 @@ import { clientInvoices, clientPayments, members } from "@/lib/db/schema";
 import { getPortalLinkSecret, getSiteUrl, getStripe } from "@/lib/env";
 import { canTakePayments, chargeOnMemberAccount, memberOnboardingLink, notifyChange, stripeEvent, StripeCallError, type StripeEvent } from "@/lib/pilot-light";
 import { pilotLight } from "@/lib/pilot-light/config";
+import { portalToken } from "@/lib/portal-links";
 
 /** Something the person sees, said plainly (a card declined with Stripe's own words, an invoice already paid). */
 export class PaymentRefused extends Error {}
@@ -64,7 +65,7 @@ export async function startGetPaid(input: { memberId: string; returnUrl: unknown
 // ---- Paying an invoice (the client portal's Pay, Step 14) ----
 
 /** What's still owed on an invoice: its total less what's been paid and not refunded. */
-async function owed(inv: typeof clientInvoices.$inferSelect): Promise<number> {
+export async function owed(inv: typeof clientInvoices.$inferSelect): Promise<number> {
   const [{ paid }] = await db
     .select({ paid: sql<number>`coalesce(sum(${clientPayments.amountCents} - ${clientPayments.refundedCents}), 0)::int` })
     .from(clientPayments)
@@ -251,11 +252,11 @@ export async function standInGetPaidView(token: string): Promise<{ businessName:
 }
 
 /** What the stand-in's card form shows: whose invoice, which, and what's owed on it now (null when the link isn't good). */
-export async function standInPayView(token: string): Promise<{ businessName: string; number: number; totalCents: number; amountCents: number } | null> {
+export async function standInPayView(token: string): Promise<{ businessName: string; number: number; totalCents: number; amountCents: number; invoiceHref: string } | null> {
   const t = readStandIn(token, "pay");
   if (!t) return null;
   const [inv] = await db.select().from(clientInvoices).where(and(eq(clientInvoices.id, t.i), eq(clientInvoices.memberId, t.m))).limit(1);
   const [m] = await db.select({ businessName: members.businessName }).from(members).where(eq(members.id, t.m)).limit(1);
   if (!inv || !m) return null;
-  return { businessName: m.businessName, number: inv.number, totalCents: inv.totalCents, amountCents: await owed(inv) };
+  return { businessName: m.businessName, number: inv.number, totalCents: inv.totalCents, amountCents: await owed(inv), invoiceHref: `/invoice/${portalToken("invoice", inv.id)}` };
 }

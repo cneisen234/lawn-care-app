@@ -22,6 +22,41 @@
       "when": 1795003581778,
       "tag": "0002_by_hand_payments",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1795037361481,
+      "tag": "0003_quote_answers",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795100629194,
+      "tag": "0004_page_slug",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1795116373352,
+      "tag": "0005_customer_chat",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795117396729,
+      "tag": "0006_website_url",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1795142295214,
+      "tag": "0007_job_window",
+      "breakpoints": true
     }
   ]
 }

@@ -95,6 +95,11 @@ export const members = pgTable(
      * chat's line on that site is accepted from this address only. Just the address (https://example.com).
      */
     websiteUrl: text("website_url"),
+    /**
+     * Their hours of operation (plan.md Step 17), as Pilot Light keeps hours: day 0 (Sunday) to 6, each { open, close }
+     * in hours (8.5 = 8:30 AM) or null (closed). Weather looks for dry stretches within them; empty = sun-up to sundown.
+     */
+    hours: jsonb("hours").$type<Record<string, { open: number; close: number } | null>>(),
     contactName: text("contact_name"),
     /** Their sign-in email (stored lowercase); Pilot Light's member login uses it. */
     email: text("email").notNull(),
@@ -255,6 +260,8 @@ export const schedules = pgTable(
     packageId: uuid("package_id").references(() => servicePackages.id, { onDelete: "restrict" }),
     startsOn: date("starts_on").notNull(),
     endsOn: date("ends_on"),
+    /** Single visits skipped ahead of time (plan.md Step 18, the calendar): days ("2026-12-24") no job is made for. */
+    skipDays: jsonb("skip_days").$type<string[]>().notNull().default([]),
     active: boolean("active").notNull().default(true),
     notes: text("notes"),
     ...timestamps,

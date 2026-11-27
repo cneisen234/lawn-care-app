@@ -57,6 +57,20 @@
       "when": 1795142295214,
       "tag": "0007_job_window",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1795369013836,
+      "tag": "0008_member_hours",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1795370081058,
+      "tag": "0009_skip_days",
+      "breakpoints": true
     }
   ]
 }

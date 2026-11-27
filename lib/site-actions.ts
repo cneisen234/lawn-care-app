@@ -3,7 +3,8 @@
 // so nothing is marked sent unless the email went:
 //  - invoice-send: an invoice moving to sent (from Manage, Today's "Send all", or Lena's Allow card);
 //  - invoice-remind: Invoicing's daily reminder on an overdue invoice (its reminder count going up);
-//  - quote-send: a quote request moving to quoted, with the member's quoted job for it.
+//  - quote-send: a quote request moving to quoted, with the member's quoted job for it;
+//  - visit-moved: a visit's new day, only when the member presses Email (an "ask" action, plan.md Step 17).
 // Pilot Light has checked who asked and whether they may; this site's own database user isn't bound by the members'
 // row-level security, so every read here is by the record's own member (and the database's composite keys keep a
 // record's links within one member).
@@ -14,7 +15,7 @@ import { db } from "@/lib/db";
 import { clientInvoices, clients, jobs, members, properties, quoteRequests } from "@/lib/db/schema";
 import { SiteActionRefused, type SiteActionHandler } from "@/lib/pilot-light";
 import { EmailError, sendEmail } from "@/lib/email/send";
-import { invoiceEmail, quoteEmail, reminderEmail, type Sender } from "@/lib/email/templates";
+import { invoiceEmail, quoteEmail, reminderEmail, visitMovedEmail, type Sender } from "@/lib/email/templates";
 import { portalLink, portalToken, tokenHash } from "@/lib/portal-links";
 import { PaymentRefused, startGetPaid } from "@/lib/payments";
 
@@ -96,6 +97,24 @@ export const quoteSend: SiteActionHandler = async (req) => {
   await send("quote", m, { email: request.email, name: request.name }, quoteEmail(sender(m), { totalCents: job.quoteCents, address: place?.address ?? request.address }, portalLink("quote", job.id)));
   await db.update(quoteRequests).set({ status: "quoted", updatedAt: sql`now()` }).where(and(eq(quoteRequests.id, request.id), eq(quoteRequests.memberId, request.memberId)));
   return { message: `emailed ${request.name} their quote` };
+};
+
+/**
+ * visit-moved: the member pressed "Email" to let a client know their visit's new day (plan.md Step 17; asked for in
+ * Pilot Light, never sent on its own). The day is the job's own day now; weather as the reason only when Weather moved
+ * it. Refused when the client has no email address (Pilot Light doesn't offer Email then).
+ */
+export const visitMoved: SiteActionHandler = async (req) => {
+  if (req.operation !== "ask") throw new SiteActionRefused("this only lets a client know their visit's new day");
+  if (!req.id) throw new SiteActionRefused("no visit was named");
+  const [job] = await db.select({ memberId: jobs.memberId, clientId: jobs.clientId, propertyId: jobs.propertyId, day: jobs.scheduledFor }).from(jobs).where(eq(jobs.id, req.id)).limit(1);
+  if (!job?.day) throw new SiteActionRefused("that visit has no day");
+  const [client] = await db.select({ name: clients.name, email: clients.email }).from(clients).where(and(eq(clients.id, job.clientId), eq(clients.memberId, job.memberId))).limit(1);
+  if (!client?.email) throw new SiteActionRefused("this client has no email address");
+  const [place] = await db.select({ address: properties.address }).from(properties).where(and(eq(properties.id, job.propertyId), eq(properties.memberId, job.memberId))).limit(1);
+  const m = await memberOf(job.memberId);
+  await send("other", m, { email: client.email, name: client.name }, visitMovedEmail(sender(m), { name: client.name, address: place?.address ?? null, to: job.day, weather: req.reason === "weather" }));
+  return { message: `emailed ${client.name} the new day` };
 };
 
 /**

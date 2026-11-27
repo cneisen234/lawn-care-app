@@ -15,7 +15,8 @@ import { SITE_MODULE_VERSION } from "./version";
 export type SiteActionRequest = {
   /** The declared action's key (npm run site:actions). */
   action: string;
-  operation: "create" | "update" | "delete" | "status" | "ping";
+  /** ask: the person pressed its button on a record (never part of a save), e.g. "let the customer know the new day". */
+  operation: "create" | "update" | "delete" | "status" | "ping" | "ask";
   /** Schema-map feature, resource, and the business's table the record is in. */
   feature?: string;
   resource?: string;
@@ -27,6 +28,8 @@ export type SiteActionRequest = {
   /** Status change (status). */
   from?: string;
   to?: string;
+  /** ask, rescheduled: why it moved ("weather"), when Pilot Light knows. */
+  reason?: string | null;
   /** Who pressed it in Pilot Light. */
   actor: string;
 };

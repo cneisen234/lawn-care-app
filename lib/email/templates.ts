@@ -20,7 +20,8 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 
 export { money, day } from "@/lib/format";
 
-function card(from: Sender, title: string, rows: Row[], button: { label: string; href: string }): string {
+/** `intro`: a short paragraph under the title (a visit moved); `button`: none when there's nothing to open. */
+function card(from: Sender, title: string, rows: Row[], button: { label: string; href: string } | null, intro?: string): string {
   const logo = from.logoUrl && /^https:\/\//.test(from.logoUrl) ? `<img src="${esc(from.logoUrl)}" alt="" width="48" height="48" style="display:block;width:48px;height:48px;border-radius:10px;object-fit:cover;margin:0 0 12px 0">` : "";
   // A long value (an address) goes under its label, as the app's own forms do; a short one sits on the right.
   const lines = rows
@@ -46,27 +47,28 @@ function card(from: Sender, title: string, rows: Row[], button: { label: string;
       <div style="font:600 15px ${SANS};color:${C.muted}">${esc(from.businessName)}</div>
       <div style="font:700 24px/1.25 ${SERIF};color:${C.ink};margin-top:4px">${esc(title)}</div>
     </td></tr>
-    <tr><td style="padding:8px 24px 4px 24px">
+    ${intro ? `<tr><td style="padding:8px 24px ${rows.length || button ? "4px" : "28px"} 24px;font:15px/1.5 ${SANS};color:${C.ink}">${esc(intro)}</td></tr>` : ""}
+    ${rows.length ? `<tr><td style="padding:8px 24px 4px 24px">
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0">${lines}</table>
-    </td></tr>
-    <tr><td style="padding:16px 24px 28px 24px">
+    </td></tr>` : ""}
+    ${button ? `<tr><td style="padding:16px 24px 28px 24px">
       <a href="${esc(button.href)}" style="display:inline-block;background:${C.button};color:${C.buttonText};font:600 16px ${SANS};text-decoration:none;padding:12px 22px;border-radius:999px">${esc(button.label)}</a>
-    </td></tr>
+    </td></tr>` : ""}
   </table>
   <div style="max-width:520px;font:12px/1.5 ${SANS};color:${C.muted};padding:14px 8px 0 8px">Reply to this email to reach ${esc(sentence(from.businessName))}<br>Sent through ${esc(site.name)}.</div>
 </td></tr></table>
 </body></html>`;
 }
 
-const text = (from: Sender, title: string, rows: Row[], button: { label: string; href: string }) =>
-  [from.businessName, "", title, "", ...rows.map((r) => `${r.label}: ${r.value}`), "", `${button.label}: ${button.href}`, "", `Reply to this email to reach ${sentence(from.businessName)}`].join("\n");
+const text = (from: Sender, title: string, rows: Row[], button: { label: string; href: string } | null, intro?: string) =>
+  [from.businessName, "", title, "", ...(intro ? [intro, ""] : []), ...rows.map((r) => `${r.label}: ${r.value}`), ...(rows.length ? [""] : []), ...(button ? [`${button.label}: ${button.href}`, ""] : []), `Reply to this email to reach ${sentence(from.businessName)}`].join("\n");
 
 export type Rendered = { subject: string; html: string; text: string };
 
-const rendered = (subject: string, from: Sender, title: string, rows: Row[], button: { label: string; href: string }): Rendered => ({
+const rendered = (subject: string, from: Sender, title: string, rows: Row[], button: { label: string; href: string } | null, intro?: string): Rendered => ({
   subject,
-  html: card(from, title, rows, button),
-  text: text(from, title, rows, button),
+  html: card(from, title, rows, button, intro),
+  text: text(from, title, rows, button, intro),
 });
 
 export function invoiceEmail(from: Sender, inv: { number: number; totalCents: number; dueOn: string | null; periodStart: string | null; periodEnd: string | null }, link: string): Rendered {
@@ -83,4 +85,15 @@ export function reminderEmail(from: Sender, inv: { number: number; totalCents: n
 export function quoteEmail(from: Sender, quote: { totalCents: number; address: string | null }, link: string): Rendered {
   const rows: Row[] = [{ label: "Quote", value: money(quote.totalCents) }, ...(quote.address ? [{ label: "For", value: quote.address }] : [])];
   return rendered(`Your quote from ${from.businessName}`, from, "Your quote", rows, { label: "View quote", href: link });
+}
+
+/**
+ * A visit moved to another day (lawn-care-app/plan.md Step 17): sent only when the member presses Email in Pilot Light,
+ * never on its own. The wording the user approved (2026-11-22): weather as the reason only when Weather moved it.
+ */
+export function visitMovedEmail(from: Sender, v: { name: string | null; address: string | null; to: string; weather: boolean }): Rendered {
+  const when = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "long", month: "short", day: "numeric" }).format(new Date(`${v.to}T12:00:00Z`));
+  const first = v.name?.trim().split(/\s+/)[0];
+  const intro = `${first ? `Hi ${first}, ` : ""}${v.weather ? `${first ? "due" : "Due"} to the weather we` : `${first ? "we" : "We"}`} had to reschedule your visit${v.address ? ` at ${v.address}` : ""}. You're now scheduled for ${when}. Reply to this email if that day doesn't work.`;
+  return rendered(`You're now scheduled for ${when}`, from, `You're now scheduled for ${when}`, [], null, intro);
 }

@@ -4,6 +4,6 @@
 // (`npm run site:actions`); what they do is lib/site-actions.ts (plan.md Step 12).
 
 import { pilotLightRoute } from "@/lib/pilot-light";
-import { getPaid, invoiceRemind, invoiceSend, quoteSend, visitMoved } from "@/lib/site-actions";
+import { billing, getPaid, invoiceAutopay, invoiceChargeCard, invoiceRemind, invoiceSend, quoteSend, visitMoved } from "@/lib/site-actions";
 
-export const POST = pilotLightRoute({ "invoice-send": invoiceSend, "invoice-remind": invoiceRemind, "quote-send": quoteSend, "get-paid": getPaid, "visit-moved": visitMoved });
+export const POST = pilotLightRoute({ "invoice-send": invoiceSend, "invoice-remind": invoiceRemind, "invoice-autopay": invoiceAutopay, "invoice-charge-card": invoiceChargeCard, "quote-send": quoteSend, "get-paid": getPaid, "visit-moved": visitMoved, billing });

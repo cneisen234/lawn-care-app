@@ -62,6 +62,11 @@ async function handle(request: Request, name: string, actions: Record<string, Si
   const url = new URL(request.url);
   const checked = verifyRequest(siteSecret(), { method: request.method, path: url.pathname + url.search, body, headers: request.headers });
   if (!checked.ok) return reply(401, { ok: false, error: "not signed by Pilot Light" });
+  // The ping also says which copy of the module this site runs (version.ts). It's
+  // answered before the replay record: a replayed ping changes nothing, and Pilot
+  // Light pings every 30 minutes, which would otherwise wake the site's database
+  // (billed by the hour it's awake) 48 times a day for nothing.
+  if (name === "ping") return reply(200, { ok: true, message: "connected", module: SITE_MODULE_VERSION });
   if (!(await acceptRequestId(checked.requestId, "to_site"))) return reply(409, { ok: false, error: "this request was already received" });
 
   let input: SiteActionRequest;
@@ -70,8 +75,6 @@ async function handle(request: Request, name: string, actions: Record<string, Si
   } catch {
     return reply(400, { ok: false, error: "the request isn't JSON" });
   }
-  // The ping also says which copy of the module this site runs (version.ts).
-  if (name === "ping") return reply(200, { ok: true, message: "connected", module: SITE_MODULE_VERSION });
 
   const handler = Object.hasOwn(actions, name) ? actions[name] : undefined;
   if (!handler) return reply(404, { ok: false, error: `the website doesn't handle "${name}"` });

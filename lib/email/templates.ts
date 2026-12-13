@@ -20,6 +20,9 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 
 export { money, day } from "@/lib/format";
 
+/** The App's own email to a member (their billing link), not a member's to their customer: nobody to reply to. */
+const fromApp = (from: Sender) => from.businessName === site.name && !from.logoUrl;
+
 /** `intro`: a short paragraph under the title (a visit moved); `button`: none when there's nothing to open. */
 function card(from: Sender, title: string, rows: Row[], button: { label: string; href: string } | null, intro?: string): string {
   const logo = from.logoUrl && /^https:\/\//.test(from.logoUrl) ? `<img src="${esc(from.logoUrl)}" alt="" width="48" height="48" style="display:block;width:48px;height:48px;border-radius:10px;object-fit:cover;margin:0 0 12px 0">` : "";
@@ -55,13 +58,13 @@ function card(from: Sender, title: string, rows: Row[], button: { label: string;
       <a href="${esc(button.href)}" style="display:inline-block;background:${C.button};color:${C.buttonText};font:600 16px ${SANS};text-decoration:none;padding:12px 22px;border-radius:999px">${esc(button.label)}</a>
     </td></tr>` : ""}
   </table>
-  <div style="max-width:520px;font:12px/1.5 ${SANS};color:${C.muted};padding:14px 8px 0 8px">Reply to this email to reach ${esc(sentence(from.businessName))}<br>Sent through ${esc(site.name)}.</div>
+  <div style="max-width:520px;font:12px/1.5 ${SANS};color:${C.muted};padding:14px 8px 0 8px">${fromApp(from) ? `Sent by ${esc(site.name)}.` : `Reply to this email to reach ${esc(sentence(from.businessName))}<br>Sent through ${esc(site.name)}.`}</div>
 </td></tr></table>
 </body></html>`;
 }
 
 const text = (from: Sender, title: string, rows: Row[], button: { label: string; href: string } | null, intro?: string) =>
-  [from.businessName, "", title, "", ...(intro ? [intro, ""] : []), ...rows.map((r) => `${r.label}: ${r.value}`), ...(rows.length ? [""] : []), ...(button ? [`${button.label}: ${button.href}`, ""] : []), `Reply to this email to reach ${sentence(from.businessName)}`].join("\n");
+  [from.businessName, "", title, "", ...(intro ? [intro, ""] : []), ...rows.map((r) => `${r.label}: ${r.value}`), ...(rows.length ? [""] : []), ...(button ? [`${button.label}: ${button.href}`, ""] : []), fromApp(from) ? `Sent by ${site.name}.` : `Reply to this email to reach ${sentence(from.businessName)}`].join("\n");
 
 export type Rendered = { subject: string; html: string; text: string };
 
@@ -71,10 +74,41 @@ const rendered = (subject: string, from: Sender, title: string, rows: Row[], but
   text: text(from, title, rows, button, intro),
 });
 
-export function invoiceEmail(from: Sender, inv: { number: number; totalCents: number; dueOn: string | null; periodStart: string | null; periodEnd: string | null }, link: string): Rendered {
+/** `autopay`: the client's autopay is on (plan.md Step 13b), so the email says which card and the day, and how to skip it. */
+export function invoiceEmail(
+  from: Sender,
+  inv: { number: number; totalCents: number; dueOn: string | null; periodStart: string | null; periodEnd: string | null },
+  link: string,
+  autopay: { card: string; on: string } | null = null,
+): Rendered {
   const covers = period(inv.periodStart, inv.periodEnd);
-  const rows: Row[] = [{ label: "Amount due", value: money(inv.totalCents) }, ...(inv.dueOn ? [{ label: "Due", value: day(inv.dueOn) }] : []), ...(covers ? [{ label: "For", value: covers }] : [])];
-  return rendered(`Invoice #${inv.number} from ${from.businessName}`, from, `Invoice #${inv.number}`, rows, { label: "View invoice", href: link });
+  const rows: Row[] = [
+    { label: "Amount due", value: money(inv.totalCents) },
+    ...(inv.dueOn ? [{ label: "Due", value: day(inv.dueOn) }] : []),
+    ...(covers ? [{ label: "For", value: covers }] : []),
+    ...(autopay ? [{ label: "Autopay", value: `${autopay.card} on ${day(autopay.on)}` }] : []),
+  ];
+  const intro = autopay ? `Autopay will pay this with ${autopay.card} on ${day(autopay.on)}. To pay another way, or skip autopay for this one, open the invoice.` : undefined;
+  return rendered(`Invoice #${inv.number} from ${from.businessName}`, from, `Invoice #${inv.number}`, rows, { label: "View invoice", href: link }, intro);
+}
+
+/** A receipt for a charge to the client's saved card made without them there: by autopay, or by the business (Step 13b). */
+export function cardChargedEmail(from: Sender, c: { number: number; amountCents: number; card: string; autopay: boolean }, link: string): Rendered {
+  const intro = c.autopay ? `Autopay paid invoice #${c.number} with ${c.card}.` : `${sentence(`${from.businessName} charged ${c.card} for invoice #${c.number}`)}`;
+  return rendered(`Receipt: invoice #${c.number} paid`, from, "Paid. Thank you!", [{ label: "Paid", value: money(c.amountCents) }, { label: "Card", value: c.card }], { label: "View invoice", href: link }, intro);
+}
+
+/** Autopay's charge didn't go through (Step 13b): nothing was charged, it isn't tried again, and how to pay. */
+export function autopayFailedEmail(from: Sender, c: { number: number; amountCents: number; card: string; reason: string; dueOn: string | null }, link: string): Rendered {
+  const why = c.reason.replace(/[.\s]*$/, "");
+  return rendered(
+    `Autopay didn't go through for invoice #${c.number}`,
+    from,
+    "Autopay didn't go through",
+    [{ label: "Amount due", value: money(c.amountCents) }, ...(c.dueOn ? [{ label: "Due", value: day(c.dueOn) }] : [])],
+    { label: "Pay invoice", href: link },
+    `We tried to pay invoice #${c.number} with ${c.card}, but it didn't go through (${why.charAt(0).toLowerCase()}${why.slice(1)}). Nothing was charged, and it won't be tried again. You can pay it from the invoice.`,
+  );
 }
 
 export function reminderEmail(from: Sender, inv: { number: number; totalCents: number; dueOn: string | null }, link: string): Rendered {
@@ -96,4 +130,16 @@ export function visitMovedEmail(from: Sender, v: { name: string | null; address:
   const first = v.name?.trim().split(/\s+/)[0];
   const intro = `${first ? `Hi ${first}, ` : ""}${v.weather ? `${first ? "due" : "Due"} to the weather we` : `${first ? "we" : "We"}`} had to reschedule your visit${v.address ? ` at ${v.address}` : ""}. You're now scheduled for ${when}. Reply to this email if that day doesn't work.`;
   return rendered(`You're now scheduled for ${when}`, from, `You're now scheduled for ${when}`, [], null, intro);
+}
+
+/** A member's billing link (plan.md Step 21, Part 3), from the App itself: asked for on the site's Billing page. */
+export function billingLinkEmail(link: string, minutes: number): Rendered {
+  return rendered(
+    `Your ${site.name} billing link`,
+    { businessName: site.name, logoUrl: null },
+    "Your billing link",
+    [],
+    { label: "Open billing", href: link },
+    `Update your card, see your receipts or renew. The link works for ${minutes} minutes. If you didn't ask for it, you can ignore this email.`,
+  );
 }

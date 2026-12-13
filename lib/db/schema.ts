@@ -122,12 +122,20 @@ export const members = pgTable(
     subscriptionStatus: subscriptionStatus("subscription_status").notNull().default("trialing"),
     stripeCustomerId: text("stripe_customer_id"),
     stripeSubscriptionId: text("stripe_subscription_id"),
+    /** Their plan: the subscription's price in Stripe (plan.md Step 21), kept current by Stripe's messages. */
+    stripePriceId: text("stripe_price_id"),
     currentPeriodEnd: timestamp("current_period_end", { withTimezone: true }),
     /** Free: no subscription needed (billing is skipped, access is full). */
     comped: boolean("comped").notNull().default(false),
     // Getting paid by their clients (Stripe Connect, Express).
     stripeAccountId: text("stripe_account_id"),
     payoutsEnabled: boolean("payouts_enabled").notNull().default(false),
+    /**
+     * How many employee logins they may have (Team, plan.md Step 18a; Pilot Light reads it). TEST NUMBER ONLY: how many
+     * seats come with a subscription, and their price, aren't decided yet (user, 2026-12-02). Once they are, the
+     * subscription sets it (Step 21) and this default is updated; nothing else changes. Members can't change it.
+     */
+    employeeSeats: integer("employee_seats").notNull().default(2),
     status: memberStatus("status").notNull().default("active"),
     ...timestamps,
   },
@@ -264,6 +272,11 @@ export const schedules = pgTable(
     skipDays: jsonb("skip_days").$type<string[]>().notNull().default([]),
     active: boolean("active").notNull().default(true),
     notes: text("notes"),
+    /**
+     * Who usually does its visits (Team, plan.md Step 18a): an employee's Pilot Light login id (no key: logins live
+     * in Pilot Light's own database). Each new job made from it comes assigned to them. Null = the member does them.
+     */
+    employeeId: uuid("employee_id"),
     ...timestamps,
   },
   (t) => [
@@ -297,6 +310,21 @@ export const quoteRequests = pgTable(
   (t) => [unique("quote_requests_member_id_id_key").on(t.memberId, t.id), index("quote_requests_member_status_idx").on(t.memberId, t.status)],
 );
 
+// ---- Billing links (lib/billing.ts) ----
+
+/** Each billing link emailed from the Billing page: a few a day per member, so no one can flood their inbox. */
+export const billingLinkSends = pgTable(
+  "billing_link_sends",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    memberId: uuid("member_id")
+      .notNull()
+      .references(() => members.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("billing_link_sends_member_idx").on(t.memberId, t.createdAt)],
+);
+
 // ---- Jobs ----
 
 export const jobs = pgTable(
@@ -326,10 +354,20 @@ export const jobs = pgTable(
     minutes: integer("minutes").generatedAlwaysAs(
       sql`case when started_at is not null and completed_at is not null then (extract(epoch from (completed_at - started_at)) / 60)::integer end`,
     ),
+    /**
+     * The employee it's assigned to (Team, plan.md Step 18a): their Pilot Light login's id (no key: logins live in
+     * Pilot Light's own database). Null = the member does it. An employee sees only the jobs assigned to them.
+     */
+    employeeId: uuid("employee_id"),
     /** Set by the weather check (null = no warning), e.g. "Rain likely (70%)". */
     weatherNote: text("weather_note"),
     /** For a quoted job: the price quoted. */
     quoteCents: integer("quote_cents"),
+    /**
+     * For a quoted job: what it needed, from the member's budget on the day it was quoted (Pilot Light's Estimates,
+     * plan.md Step 18b, Part 5). A quote under it was sent under target; kept so a later budget doesn't rewrite it.
+     */
+    targetCents: integer("target_cents"),
     /** The client's e-signature approving the quote: the full name they typed, the email it was sent to, and when. */
     quoteSignedName: text("quote_signed_name"),
     quoteSignedEmail: text("quote_signed_email"),
@@ -347,7 +385,9 @@ export const jobs = pgTable(
     index("jobs_member_scheduled_idx").on(t.memberId, t.scheduledFor),
     index("jobs_member_status_idx").on(t.memberId, t.status),
     index("jobs_member_client_idx").on(t.memberId, t.clientId),
+    index("jobs_member_employee_idx").on(t.memberId, t.employeeId, t.scheduledFor),
     check("jobs_quote_nonnegative", sql`${t.quoteCents} is null or ${t.quoteCents} >= 0`),
+    check("jobs_target_nonnegative", sql`${t.targetCents} is null or ${t.targetCents} >= 0`),
     check("jobs_completed_after_started", sql`${t.completedAt} is null or ${t.startedAt} is null or ${t.completedAt} >= ${t.startedAt}`),
   ],
 );
@@ -366,6 +406,11 @@ export const jobServices = pgTable(
      * switched off (`services.active`); the name and price below are kept as they were on the day.
      */
     serviceId: uuid("service_id").references(() => services.id, { onDelete: "restrict" }),
+    /**
+     * The material it is, for a material on a quote (plan.md Step 18b, Part 5): priced each at cost plus the markup.
+     * Like a service, one that's been used can't be deleted; the name and price below are kept as they were.
+     */
+    materialId: uuid("material_id").references(() => materials.id, { onDelete: "restrict" }),
     name: text("name").notNull(),
     pricing: servicePricing("pricing").notNull(),
     /** Hours, square feet, or 1 (by `pricing`). */
@@ -379,6 +424,7 @@ export const jobServices = pgTable(
   (t) => [
     foreignKey({ name: "job_services_member_job_fk", columns: [t.memberId, t.jobId], foreignColumns: [jobs.memberId, jobs.id] }).onDelete("cascade"),
     foreignKey({ name: "job_services_member_service_fk", columns: [t.memberId, t.serviceId], foreignColumns: [services.memberId, services.id] }).onDelete("restrict"),
+    foreignKey({ name: "job_services_member_material_fk", columns: [t.memberId, t.materialId], foreignColumns: [materials.memberId, materials.id] }).onDelete("restrict"),
     index("job_services_member_job_idx").on(t.memberId, t.jobId),
     check("job_services_money_nonnegative", sql`${t.rateCents} >= 0 and ${t.amountCents} >= 0 and ${t.quantity} >= 0`),
   ],
@@ -435,6 +481,12 @@ export const clientInvoices = pgTable(
     portalTokenHash: text("portal_token_hash"),
     remindersSent: integer("reminders_sent").notNull().default(0),
     lastReminderAt: timestamp("last_reminder_at", { withTimezone: true }),
+    /**
+     * Autopay (plan.md Step 13b): the day the client's saved card is charged, set by this site when it emails the
+     * invoice with their autopay on (the due date, never sooner than 3 days after), and cleared when they skip it,
+     * turn autopay off, remove the card, or it's tried. The database refuses a member setting or changing it.
+     */
+    autopayOn: date("autopay_on"),
     notes: text("notes"),
     ...timestamps,
   },
@@ -483,6 +535,45 @@ export const invoiceLines = pgTable(
  * site from Stripe's messages; or recorded by hand (Mark as paid: cash, a check…), which the member may add and void,
  * never a card one. Never cascades.
  */
+/**
+ * A client's saved card (plan.md Step 13b): the client as a Stripe customer on the member's own Stripe account, and the
+ * card they chose to save there (only which one, and what to show: never the card itself). One per client, and only
+ * while a card is saved (removing it removes the row). Written only by this site (the client's choices, Stripe's
+ * messages); a member can only read it. Autopay is the client's alone to turn on.
+ */
+export const clientCards = pgTable(
+  "client_cards",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    memberId: memberId(),
+    clientId: uuid("client_id")
+      .notNull()
+      .references(() => clients.id, { onDelete: "cascade" }),
+    /** The client as a customer on the member's Stripe account (cus_…). */
+    stripeCustomerId: text("stripe_customer_id").notNull(),
+    /** The saved card (pm_…). */
+    stripePaymentMethodId: text("stripe_payment_method_id"),
+    brand: text("brand"),
+    last4: text("last4"),
+    expMonth: integer("exp_month"),
+    expYear: integer("exp_year"),
+    /** What it's shown as ("Visa ending 4242"), worked out by the database; null with no card. */
+    label: text("label").generatedAlwaysAs(
+      sql`case when stripe_payment_method_id is null then null else initcap(coalesce(brand, 'card')) || ' ending ' || coalesce(last4, '') end`,
+    ),
+    /** Off unless the client turns it on (user, 2026-12-12). */
+    autopay: boolean("autopay").notNull().default(false),
+    autopayChangedAt: timestamp("autopay_changed_at", { withTimezone: true }),
+    ...timestamps,
+  },
+  (t) => [
+    unique("client_cards_client_key").on(t.clientId),
+    unique("client_cards_member_id_id_key").on(t.memberId, t.id),
+    foreignKey({ name: "client_cards_member_client_fk", columns: [t.memberId, t.clientId], foreignColumns: [clients.memberId, clients.id] }).onDelete("cascade"),
+    check("client_cards_autopay_needs_card", sql`not ${t.autopay} or ${t.stripePaymentMethodId} is not null`),
+  ],
+);
+
 export const clientPayments = pgTable(
   "client_payments",
   {
@@ -532,18 +623,160 @@ export const expenses = pgTable(
     memberId: memberId(),
     kind: expenseKind("kind").notNull(),
     date: date("date").notNull(),
-    /** For mileage: miles × the member's mileage rate, worked out when it's logged. */
-    amountCents: integer("amount_cents").notNull(),
+    /**
+     * For mileage: miles × the member's mileage rate, worked out when it's logged (left empty or 0) and again when its
+     * miles change without the amount changing (the `expenses_mileage_amount` trigger, drizzle/0020). The default lets
+     * Pilot Light's form leave it empty for mileage; any other kind left empty is still refused (an empty box is sent
+     * as null, never the default).
+     */
+    amountCents: integer("amount_cents").notNull().default(0),
     miles: numeric("miles", { precision: 10, scale: 1, mode: "number" }),
     jobId: uuid("job_id").references(() => jobs.id, { onDelete: "restrict" }),
     note: text("note"),
     receiptUrl: text("receipt_url"),
     receiptKey: text("receipt_key"),
+    /**
+     * The supplier receipt it was logged from (plan.md Step 19, Part 1; user, 2026-12-07: a saved supplier receipt is
+     * also its Materials expense, one record per purchase). Saving the receipt logs it; taking the receipt out takes
+     * it with it. Empty: logged by hand.
+     */
+    supplierReceiptId: uuid("supplier_receipt_id").references(() => supplierReceipts.id, { onDelete: "cascade" }),
     ...timestamps,
   },
   (t) => [
     foreignKey({ name: "expenses_member_job_fk", columns: [t.memberId, t.jobId], foreignColumns: [jobs.memberId, jobs.id] }).onDelete("restrict"),
+    foreignKey({ name: "expenses_member_receipt_fk", columns: [t.memberId, t.supplierReceiptId], foreignColumns: [supplierReceipts.memberId, supplierReceipts.id] }).onDelete("cascade"),
+    // One expense per receipt.
+    unique("expenses_supplier_receipt_key").on(t.supplierReceiptId),
     index("expenses_member_date_idx").on(t.memberId, t.date),
     check("expenses_money_nonnegative", sql`${t.amountCents} >= 0 and (${t.miles} is null or ${t.miles} >= 0)`),
+  ],
+);
+
+// ---- Materials: each member's price book (Pilot Light's Back Office: vendors and price book; plan.md Step 18b, Part 3) ----
+// What they buy (fertilizer, seed, mulch), from whom, and what it costs. A quote prices a material at its cost plus
+// their markup: the material's own, else its group's, else its supplier's, else their budget's markup on materials
+// (Pilot Light's Estimates). The price each is worked out, never stored, so a new cost reprices it at once.
+
+/** The suppliers they buy materials from. */
+export const vendors = pgTable(
+  "vendors",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    memberId: memberId(),
+    name: text("name").notNull(),
+    /** Their markup on what this supplier sells them, unless a group or material has its own. */
+    markupBp: integer("markup_bp"),
+    ...timestamps,
+  },
+  (t) => [
+    unique("vendors_member_id_id_key").on(t.memberId, t.id),
+    index("vendors_member_idx").on(t.memberId),
+    check("vendors_markup_nonnegative", sql`${t.markupBp} is null or ${t.markupBp} >= 0`),
+  ],
+);
+
+/** Groups of materials (Fertilizer, Seed, Mulch), each with its own markup. */
+export const materialGroups = pgTable(
+  "material_groups",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    memberId: memberId(),
+    name: text("name").notNull(),
+    /** Their markup on materials in this group, unless a material has its own. */
+    markupBp: integer("markup_bp"),
+    ...timestamps,
+  },
+  (t) => [
+    unique("material_groups_member_id_id_key").on(t.memberId, t.id),
+    index("material_groups_member_idx").on(t.memberId),
+    check("material_groups_markup_nonnegative", sql`${t.markupBp} is null or ${t.markupBp} >= 0`),
+  ],
+);
+
+/** Each material: its supplier and group, its unit, how many come in a pack and what a pack costs. */
+export const materials = pgTable(
+  "materials",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    memberId: memberId(),
+    name: text("name").notNull(),
+    vendorId: uuid("vendor_id").references(() => vendors.id, { onDelete: "restrict" }),
+    /** The supplier's own number for it (on their receipts). */
+    vendorCode: text("vendor_code"),
+    groupId: uuid("group_id").references(() => materialGroups.id, { onDelete: "restrict" }),
+    /** What one is: "50 lb bag", "yard", "gallon". */
+    unit: text("unit"),
+    /** How many come in one pack (1 when bought one at a time). */
+    pack: integer("pack").notNull().default(1),
+    /** What one pack costs them. */
+    packCostCents: integer("pack_cost_cents"),
+    /** Its own markup, over its group's and supplier's. */
+    markupBp: integer("markup_bp"),
+    ...timestamps,
+  },
+  (t) => [
+    unique("materials_member_id_id_key").on(t.memberId, t.id),
+    foreignKey({ name: "materials_member_vendor_fk", columns: [t.memberId, t.vendorId], foreignColumns: [vendors.memberId, vendors.id] }).onDelete("restrict"),
+    foreignKey({ name: "materials_member_group_fk", columns: [t.memberId, t.groupId], foreignColumns: [materialGroups.memberId, materialGroups.id] }).onDelete("restrict"),
+    index("materials_member_idx").on(t.memberId),
+    check("materials_pack_positive", sql`${t.pack} > 0`),
+    check("materials_money_nonnegative", sql`(${t.packCostCents} is null or ${t.packCostCents} >= 0) and (${t.markupBp} is null or ${t.markupBp} >= 0)`),
+  ],
+);
+
+// ---- Supplier receipts: what Smart Scanner saved (Pilot Light's Smart Scanner: invoices; plan.md Step 18b, Part 4) ----
+// Each receipt (or supplier invoice) an operator scanned and saved, and its lines: their materials' cost history.
+// Not `client_invoices` (what they bill their own customers).
+
+/** A supplier receipt they scanned and saved. */
+export const supplierReceipts = pgTable(
+  "supplier_receipts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    memberId: memberId(),
+    vendorId: uuid("vendor_id")
+      .notNull()
+      .references(() => vendors.id, { onDelete: "restrict" }),
+    /** Its number, as printed. */
+    number: text("number").notNull(),
+    receiptDate: date("receipt_date").notNull(),
+    totalCents: integer("total_cents").notNull(),
+    ...timestamps,
+  },
+  (t) => [
+    unique("supplier_receipts_member_id_id_key").on(t.memberId, t.id),
+    foreignKey({ name: "supplier_receipts_member_vendor_fk", columns: [t.memberId, t.vendorId], foreignColumns: [vendors.memberId, vendors.id] }).onDelete("restrict"),
+    index("supplier_receipts_member_date_idx").on(t.memberId, t.receiptDate),
+  ],
+);
+
+/** A line on a saved receipt, as printed: the material it was (when matched), how many, the pack and what it cost. */
+export const supplierReceiptLines = pgTable(
+  "supplier_receipt_lines",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    memberId: memberId(),
+    receiptId: uuid("receipt_id")
+      .notNull()
+      .references(() => supplierReceipts.id, { onDelete: "cascade" }),
+    materialId: uuid("material_id").references(() => materials.id, { onDelete: "restrict" }),
+    code: text("code"),
+    description: text("description").notNull(),
+    qty: numeric("qty", { precision: 12, scale: 3, mode: "number" }).notNull(),
+    pack: integer("pack").notNull().default(1),
+    /** The price of one pack, as printed. */
+    packCostCents: integer("pack_cost_cents"),
+    /** The line's amount (a discount negative). */
+    amountCents: integer("amount_cents").notNull(),
+    sortOrder: integer("sort_order").notNull().default(0),
+    ...timestamps,
+  },
+  (t) => [
+    foreignKey({ name: "supplier_receipt_lines_member_receipt_fk", columns: [t.memberId, t.receiptId], foreignColumns: [supplierReceipts.memberId, supplierReceipts.id] }).onDelete("cascade"),
+    foreignKey({ name: "supplier_receipt_lines_member_material_fk", columns: [t.memberId, t.materialId], foreignColumns: [materials.memberId, materials.id] }).onDelete("restrict"),
+    index("supplier_receipt_lines_receipt_idx").on(t.receiptId),
+    index("supplier_receipt_lines_material_idx").on(t.memberId, t.materialId),
+    check("supplier_receipt_lines_pack_positive", sql`${t.pack} > 0`),
   ],
 );

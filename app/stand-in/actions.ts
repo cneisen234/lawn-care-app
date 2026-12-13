@@ -22,7 +22,7 @@ export async function finishGetPaid(token: string): Promise<StandInState> {
 
 export async function payInvoice(token: string, _: StandInState, fd: FormData): Promise<StandInState> {
   try {
-    const r = await finishStandInPayment(token, String(fd.get("card") ?? ""));
+    const r = await finishStandInPayment(token, String(fd.get("card") ?? ""), fd.get("save") === "on");
     // The page's own numbers again (now paid in full).
     refresh();
     return { paidCents: r.amountCents };

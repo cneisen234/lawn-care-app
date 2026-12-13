@@ -456,9 +456,11 @@ function buildMember(m: MemberSpec, rows: Rows) {
     comped: m.comped,
     stripeAccountId: m.stripeAccountId,
     payoutsEnabled: true,
-    stripeCustomerId: m.comped ? null : `cus_seed_${m.id.slice(0, 8)}`,
-    stripeSubscriptionId: m.comped ? null : `sub_seed_${m.id.slice(0, 8)}`,
-    currentPeriodEnd: m.comped ? null : at(addDays(TODAY, 18), 0),
+    // No Stripe subscription: those ids only ever come from Stripe's messages (plan.md Step 21, Part 2). A made-up
+    // customer would show Billing before the keys exist (Part 3) and break Stripe's calls once they do.
+    stripeCustomerId: null,
+    stripeSubscriptionId: null,
+    currentPeriodEnd: null,
   });
 }
 

@@ -1,7 +1,11 @@
-// An invoice, from the link in its email (plan.md Step 14): what's owed and for what, its payments, Pay and Print.
+// An invoice, from the link in its email (plan.md Step 14): what's owed and for what, its payments, the visits' photos
+// the member chose to show, Pay and Print, and the link to their history. With a saved card: one tap, and autopay's
+// day when it's set (plan.md Step 13b).
 // In the member's name and logo; nothing to sign in to. A link that isn't one this site emailed shows "not found".
 
 import { Suspense } from "react";
+import Image from "next/image";
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { connection } from "next/server";
 import { portalInvoice } from "@/lib/portal";
@@ -23,7 +27,8 @@ async function Invoice({ params }: { params: Promise<{ token: string }> }) {
   if (!inv) notFound();
   const s = STATUS[inv.status];
   const covers = period(inv.periodStart, inv.periodEnd);
-  const paidCents = inv.payments.reduce((n, p) => n + p.amountCents - p.refundedCents, 0);
+  // What it was paid (a refund still paid it, as what's owed counts it; the payments card shows any refund).
+  const paidCents = inv.payments.reduce((n, p) => n + p.amountCents, 0);
   return (
     <PortalPage member={inv.member}>
       <PortalCard title={`Invoice #${inv.number}`} aside={<Tag tone={s.tone}>{s.label}</Tag>}>
@@ -32,14 +37,20 @@ async function Invoice({ params }: { params: Promise<{ token: string }> }) {
           {inv.status !== "paid" && inv.status !== "void" && inv.dueOn ? <PortalRow label="Due">{day(inv.dueOn)}</PortalRow> : null}
           {covers ? <PortalRow label="Covers">{covers}</PortalRow> : null}
           {inv.clientName ? <PortalRow label="Billed to">{inv.clientName}</PortalRow> : null}
+          {/* Autopay set for this one (plan.md Step 13b): the card and the day, so it's never a surprise. */}
+          {inv.autopayOn && inv.savedCard ? (
+            <PortalRow label="Autopay">
+              {inv.savedCard} on {day(inv.autopayOn)}
+            </PortalRow>
+          ) : null}
         </div>
-        <InvoiceButtons token={token} canPay={inv.canPay} />
+        <InvoiceButtons token={token} canPay={inv.canPay} businessName={inv.member.businessName} savedCard={inv.savedCard} autopay={Boolean(inv.autopayOn)} />
       </PortalCard>
 
       <PortalCard title="What it's for">
         <div>
           {inv.lines.map((l, i) => (
-            <PortalRow key={i} label={l.description} sub={[l.date ? day(l.date) : null, l.quantity !== 1 ? `${l.quantity} × ${money(l.unitCents)}` : null].filter(Boolean).join(" · ") || undefined}>
+            <PortalRow key={i} label={l.description} sub={[l.date ? day(l.date) : null, l.quantity !== 1 ? `${l.quantity} × ${money(l.unitCents)}` : null].filter(Boolean).join(", ") || undefined}>
               {money(l.amountCents)}
             </PortalRow>
           ))}
@@ -64,13 +75,45 @@ async function Invoice({ params }: { params: Promise<{ token: string }> }) {
         <PortalCard title="Payments">
           <div>
             {inv.payments.map((p, i) => (
-              <PortalRow key={i} label={p.method ? METHOD[p.method] ?? "Other" : "Card"} sub={[when(p.paidAt), p.refunded ? "Refunded" : p.refundedCents > 0 ? `${money(p.refundedCents)} refunded` : null].filter(Boolean).join(" · ") || undefined}>
+              <PortalRow key={i} label={p.method ? METHOD[p.method] ?? "Other" : "Card"} sub={[when(p.paidAt), p.refunded ? "Refunded" : p.refundedCents > 0 ? `${money(p.refundedCents)} refunded` : null].filter(Boolean).join(", ") || undefined}>
                 {money(p.amountCents)}
               </PortalRow>
             ))}
           </div>
         </PortalCard>
       ) : null}
+
+      {inv.photos.length ? (
+        // The visits' before and after photos the member chose to show (plan.md Step 14a; Josh's ask), by visit.
+        <PortalCard title="Photos">
+          <div className="space-y-4">
+            {[...new Set(inv.photos.map((p) => p.date))].map((d) => (
+              <div key={d ?? "none"}>
+                {d ? <p className="mb-2 text-sm text-[var(--ash)]">{day(d)}</p> : null}
+                <div className="grid grid-cols-2 gap-3">
+                  {inv.photos
+                    .filter((p) => p.date === d)
+                    .map((p, i) => (
+                      <a key={i} href={p.url} target="_blank" rel="noopener noreferrer" className="block">
+                        <span className="relative block aspect-[4/3] overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bone)]">
+                          <Image src={p.url} alt={`${p.kind === "before" ? "Before" : "After"} the visit${d ? ` on ${day(d)}` : ""}`} fill sizes="(min-width: 640px) 18rem, 50vw" className="object-cover" />
+                        </span>
+                        <span className="mt-1 block text-sm text-[var(--ash)]">{p.kind === "before" ? "Before" : "After"}</span>
+                      </a>
+                    ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </PortalCard>
+      ) : null}
+
+      {/* Their history with this member (Josh's feature 11). */}
+      <p className="text-sm print:hidden">
+        <Link href={`/history/${inv.historyToken}`} className="font-medium text-[var(--charcoal)] underline">
+          All your visits and invoices
+        </Link>
+      </p>
     </PortalPage>
   );
 }

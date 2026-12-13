@@ -10,6 +10,12 @@
 //    only, in every table; stamping; forged ids; other members' rows; payments;
 //    their own subscription and status; everything outside their tables.
 //
+// 3. Team's employee lock (plan.md Step 18a): the employee role is harmless, reaches only the
+//    tables it's meant to, through one policy each, and never a money column; then, as employees
+//    of each member: only the jobs assigned to them, those jobs' checklist, photos, client and
+//    property; nothing of another employee's, another member's, or the member's money; they start and finish their
+//    job, tick its checklist, add photos and send it back, and change nothing else.
+//
 // It changes nothing: every attack runs in a transaction that is rolled back.
 // Exits 1 if anything fails. Runs outside Next.js, with its own connection.
 
@@ -160,6 +166,16 @@ async function attack(tables: string[], me: { id: string; name: string }, other:
       ["delete payments", "delete from client_payments"],
     ];
     for (const [what, sqlText] of cardRefusals) check(`${me.name}: can't ${what}`, /permission denied/.test(await refused(c, sqlText)));
+    // Saved cards and autopay (plan.md Step 13b): only the site writes a saved card, and only the client chooses autopay.
+    const savedCardRefusals: [string, string][] = [
+      ["save a card for a client", "insert into client_cards (client_id, stripe_customer_id) select id, 'cus_forged' from clients limit 1"],
+      ["turn a client's autopay on", "update client_cards set autopay = true"],
+      ["swap a client's saved card", "update client_cards set stripe_payment_method_id = 'pm_forged'"],
+      ["remove a client's saved card", "delete from client_cards"],
+    ];
+    for (const [what, sqlText] of savedCardRefusals) check(`${me.name}: can't ${what}`, /permission denied/.test(await refused(c, sqlText)));
+    check(`${me.name}: can't set an invoice's autopay day`, /Only the client chooses autopay/.test(await refused(c, "update client_invoices set autopay_on = current_date where id = (select id from client_invoices limit 1)")));
+    check(`${me.name}: can't make an invoice with an autopay day`, /Only the client chooses autopay|permission denied|violates/.test(await refused(c, "insert into client_invoices (client_id, number, autopay_on) select id, 999999, current_date from clients limit 1")));
     const [card] = (await c.query("select id from client_payments where method is null limit 1")).rows;
     if (card) {
       check(`${me.name}: can't mark a card payment refunded`, /only void a payment recorded by hand/.test(await refused(c, "update client_payments set status = 'refunded' where id = $1", [card.id])));
@@ -187,12 +203,14 @@ async function attack(tables: string[], me: { id: string; name: string }, other:
     check(`${me.name}: can't choose a chat that doesn't exist`, /members_customer_chat_check/.test(await refused(c, "update members set customer_chat = 'everyone'")));
     const otherChat = await c.query("update members set customer_chat = 'lena' where id = $1", [other.id]);
     check(`${me.name}: can't choose another member's chat`, otherChat.rowCount === 0);
+    const hours = await c.query("update members set hours = hours");
+    check(`${me.name}: can set their own hours`, hours.rowCount === 1);
     const site = await c.query("update members set website_url = website_url");
     check(`${me.name}: can set their own website`, site.rowCount === 1);
     check(`${me.name}: can't set a website that isn't just an address`, /members_website_url_check/.test(await refused(c, "update members set website_url = 'javascript:alert(1)'")));
     const otherSite = await c.query("update members set website_url = 'https://evil.example' where id = $1", [other.id]);
     check(`${me.name}: can't set another member's website`, otherSite.rowCount === 0);
-    for (const column of ["comped = true", "subscription_status = 'active'", "status = 'active'", "email = 'x@example.com'", "stripe_account_id = 'acct_x'", "payouts_enabled = true", "next_invoice_number = 1", "page_slug = 'stolen'"]) {
+    for (const column of ["employee_seats = 99", "comped = true", "subscription_status = 'active'", "status = 'active'", "email = 'x@example.com'", "stripe_account_id = 'acct_x'", "payouts_enabled = true", "next_invoice_number = 1", "page_slug = 'stolen'"]) {
       check(`${me.name}: can't set their own ${column.split(" ")[0]}`, /permission denied/.test(await refused(c, `update members set ${column}`)));
     }
     check(`${me.name}: can't add or remove a member`, /permission denied/.test(await refused(c, "insert into members (business_name, email) values ('x', 'x@example.com')")) && /permission denied/.test(await refused(c, "delete from members")));
@@ -297,6 +315,320 @@ async function attackOps(ops: { own: string[]; shared: string[] }, me: { id: str
   section(`${me.name}: in Pilot Light's own tables, only their own rows; every attack refused`, before);
 }
 
+// ---- Team's employee lock (plan.md Step 18a) ----
+
+const EMPLOYEE_ROLE = "pilot_light_employee";
+const EMPLOYEE_SETTING = "pilot_light.employee_id";
+/** What an employee may read (each through its `employee_scope` read policy); every other table is closed to them. */
+const EMPLOYEE_TABLES: Record<string, string[]> = {
+  jobs: ["id", "member_id", "client_id", "property_id", "schedule_id", "employee_id", "status", "scheduled_for", "arrive_from", "arrive_by", "started_at", "completed_at", "minutes", "weather_note", "notes", "created_at", "updated_at"],
+  job_services: ["id", "member_id", "job_id", "name", "done", "sort_order"],
+  job_photos: ["id", "member_id", "job_id", "image_url", "image_key", "kind", "created_at"],
+  clients: ["id", "member_id", "name", "phone"],
+  properties: ["id", "member_id", "client_id", "address", "lat", "lng", "lawn_sqft"],
+};
+/**
+ * What an employee may change (Part 2), each through its one `employee_work` policy: start and finish their jobs, tick
+ * their checklist, add photos. Nothing else anywhere; sending a job back is team_send_back's alone.
+ */
+const EMPLOYEE_WRITES: Record<string, { cmd: "w" | "a"; privilege: "UPDATE" | "INSERT"; columns: string[] }> = {
+  jobs: { cmd: "w", privilege: "UPDATE", columns: ["status", "started_at", "completed_at", "updated_at"] },
+  job_services: { cmd: "w", privilege: "UPDATE", columns: ["done", "updated_at"] },
+  job_photos: { cmd: "a", privilege: "INSERT", columns: ["member_id", "job_id", "image_url", "image_key", "kind"] },
+};
+/**
+ * Pilot Light's own tables an employee reaches (pilot-light lib/db/business/member-ops.ts, applied by its ops:migrate):
+ * the business's setup to read, their own route, uploads and history, (read only) their own hours and pay, and their
+ * own chat with Lena and the notices in it.
+ */
+const EMPLOYEE_OPS: Record<string, "employee_read" | "employee_scope"> = {
+  addons: "employee_read",
+  schema_map: "employee_read",
+  site_actions: "employee_read",
+  rules: "employee_read",
+  invariants: "employee_read",
+  twin_status: "employee_read",
+  events: "employee_scope",
+  audit_log: "employee_scope",
+  uploads: "employee_scope",
+  route_defaults: "employee_scope",
+  route_days: "employee_scope",
+  route_stops: "employee_scope",
+  time_entries: "employee_scope",
+  pay_rates: "employee_scope",
+  conversations: "employee_scope",
+  messages: "employee_scope",
+  notifications: "employee_scope",
+};
+/** Money: never readable by an employee, whatever else changes. */
+const MONEY: [string, string][] = [
+  ["jobs", "quote_cents"],
+  ["job_services", "rate_cents"],
+  ["job_services", "amount_cents"],
+  ["members", "stripe_account_id"],
+];
+
+async function employeeCatalog(): Promise<boolean> {
+  const before = failed;
+  const [role] = (await pool.query("select oid, rolcanlogin, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolreplication from pg_roles where rolname = $1", [EMPLOYEE_ROLE])).rows;
+  if (!check(`the role ${EMPLOYEE_ROLE} exists`, Boolean(role))) return false;
+  check("the employee role can't sign in, isn't a superuser, doesn't bypass row-level security, can't create roles or databases", !role.rolcanlogin && !role.rolsuper && !role.rolbypassrls && !role.rolcreaterole && !role.rolcreatedb && !role.rolreplication);
+  const [{ n: memberships }] = (await pool.query("select count(*)::int as n from pg_auth_members where member = $1", [role.oid])).rows;
+  check("the employee role belongs to no other role", memberships === 0, `${memberships} memberships`);
+  const [can] = (await pool.query("select has_schema_privilege($1, 'public', 'CREATE') as create_public, has_database_privilege($1, current_database(), 'CREATE') as create_db", [EMPLOYEE_ROLE])).rows;
+  check("the employee role can't create anything in the database", !can.create_public && !can.create_db);
+
+  // Everything it can reach, anywhere: exactly the tables above, each with row-level security and one policy for it.
+  const { rows: reachable } = await pool.query<{ schema: string; name: string; kind: string; rls: boolean; policies: { name: string; cmd: string }[]; table_writes: boolean; references: boolean }>(
+    `select n.nspname as schema, c.relname as name, c.relkind as kind, c.relrowsecurity as rls,
+            coalesce((select jsonb_agg(jsonb_build_object('name', p.polname, 'cmd', p.polcmd)) from pg_policy p where p.polrelid = c.oid and ($2::oid = any(p.polroles) or 0 = any(p.polroles))), '[]'::jsonb) as policies,
+            has_table_privilege($1, c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') as table_writes,
+            has_any_column_privilege($1, c.oid, 'REFERENCES') as references
+       from pg_class c join pg_namespace n on n.oid = c.relnamespace
+      where c.relkind in ('r', 'p', 'v', 'm', 'f') and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg_toast%'
+        and has_schema_privilege($1, n.oid, 'USAGE')
+        and (has_table_privilege($1, c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') or has_any_column_privilege($1, c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))
+      order by 1, 2`,
+    [EMPLOYEE_ROLE, role.oid],
+  );
+  const names = reachable.map((r) => `${r.schema}.${r.name}`);
+  const meant = [...Object.keys(EMPLOYEE_TABLES).map((t) => `public.${t}`), ...Object.keys(EMPLOYEE_OPS).map((t) => `ops.${t}`)];
+  check("the employee role reaches exactly its five tables and its part of Pilot Light's, nothing else anywhere", names.length === meant.length && meant.every((t) => names.includes(t)), names.join(", ") || "nothing");
+  for (const r of reachable.filter((x) => x.schema === "ops")) {
+    check(`ops.${r.name}: row-level security, bound for the employee role by exactly ${EMPLOYEE_OPS[r.name]}`, r.kind === "r" && r.rls && r.policies.length === 1 && r.policies[0].name === EMPLOYEE_OPS[r.name], JSON.stringify(r.policies));
+  }
+  for (const r of reachable.filter((x) => x.schema === "public")) {
+    const w = EMPLOYEE_WRITES[r.name];
+    const meantPolicies = [{ name: "employee_scope", cmd: "r" }, ...(w ? [{ name: "employee_work", cmd: w.cmd }] : [])];
+    const samePolicies = r.policies.length === meantPolicies.length && meantPolicies.every((m) => r.policies.some((p) => p.name === m.name && p.cmd === m.cmd));
+    check(`${r.name}: a table with row-level security, bound for the employee role by exactly ${meantPolicies.map((m) => m.name).join(" and ")}`, r.kind === "r" && r.rls && samePolicies, JSON.stringify(r.policies));
+    check(`${r.name}: the employee role has no whole-table writes, truncate, references or triggers`, !r.table_writes && !r.references);
+  }
+  // Writes, column by column: only the ones above.
+  for (const table of Object.keys(EMPLOYEE_TABLES)) {
+    const { rows } = await pool.query<{ column: string; ins: boolean; upd: boolean }>(
+      "select a.attname as column, has_column_privilege($1, a.attrelid, a.attnum, 'INSERT') as ins, has_column_privilege($1, a.attrelid, a.attnum, 'UPDATE') as upd from pg_attribute a where a.attrelid = $2::regclass and a.attnum > 0 and not a.attisdropped",
+      [EMPLOYEE_ROLE, `public.${table}`],
+    );
+    const w = EMPLOYEE_WRITES[table];
+    const ins = rows.filter((r) => r.ins).map((r) => r.column).sort().join(", ");
+    const upd = rows.filter((r) => r.upd).map((r) => r.column).sort().join(", ");
+    const wantIns = w?.privilege === "INSERT" ? [...w.columns].sort().join(", ") : "";
+    const wantUpd = w?.privilege === "UPDATE" ? [...w.columns].sort().join(", ") : "";
+    check(`${table}: the employee role adds ${wantIns || "nothing"} and changes ${wantUpd || "nothing"}`, ins === wantIns && upd === wantUpd, `adds: ${ins || "nothing"}; changes: ${upd || "nothing"}`);
+  }
+  // The one function that runs past the lock: sending a job back, only for the employee role.
+  const { rows: definers } = await pool.query<{ name: string }>(
+    `select p.proname as name from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+      where p.prosecdef and n.nspname not in ('pg_catalog', 'information_schema') and has_function_privilege($1, p.oid, 'EXECUTE') order by 1`,
+    [EMPLOYEE_ROLE],
+  );
+  check("the employee role can run exactly one function that runs past the lock: team_send_back", definers.length === 1 && definers[0].name === "team_send_back", definers.map((d) => d.name).join(", ") || "none");
+  const [publicRun] = (await pool.query("select has_function_privilege('public', 'team_send_back(uuid)', 'EXECUTE') as run")).rows;
+  check("team_send_back can't be run by anyone else", !publicRun.run);
+  // Only the columns it's given: every other column (money included) can't be read.
+  for (const [table, columns] of Object.entries(EMPLOYEE_TABLES)) {
+    const { rows } = await pool.query<{ column: string; sel: boolean }>(
+      "select a.attname as column, has_column_privilege($1, a.attrelid, a.attnum, 'SELECT') as sel from pg_attribute a where a.attrelid = $2::regclass and a.attnum > 0 and not a.attisdropped",
+      [EMPLOYEE_ROLE, `public.${table}`],
+    );
+    const extra = rows.filter((r) => r.sel && !columns.includes(r.column)).map((r) => r.column);
+    check(`${table}: the employee role reads only its own columns`, extra.length === 0, extra.join(", "));
+  }
+  for (const [table, column] of MONEY) {
+    const [r] = (await pool.query("select has_column_privilege($1, $2::regclass, $3, 'SELECT') as sel", [EMPLOYEE_ROLE, `public.${table}`, column])).rows;
+    check(`${table}.${column} (money): the employee role can't read it`, !r.sel);
+  }
+  section(`the employee lock: the role, ${reachable.length} tables, only their columns and changes, never money`, before);
+  return true;
+}
+
+/**
+ * As an employee of `me`, the way Pilot Light runs an employee's statements, with two of `me`'s jobs assigned (one to
+ * them, one to another employee) and one of `other`'s assigned to them too; all rolled back.
+ */
+async function attackEmployee(me: { id: string; name: string }, other: { id: string; name: string }) {
+  const before = failed;
+  const employee = crypto.randomUUID();
+  const coworker = crypto.randomUUID();
+  const c = await pool.connect();
+  try {
+    await c.query("begin");
+    const mine = (await c.query("select id, client_id, property_id from jobs where member_id = $1 and status = 'scheduled' order by created_at, id limit 2", [me.id])).rows;
+    const [theirs] = (await c.query("select id from jobs where member_id = $1 limit 1", [other.id])).rows;
+    if (!check(`${me.name}: two jobs still to do, to test with (run npm run db:seed)`, mine.length === 2, `${mine.length} found`)) return;
+    await c.query("update jobs set employee_id = $1 where id = $2", [employee, mine[0].id]);
+    await c.query("update jobs set employee_id = $1 where id = $2", [coworker, mine[1].id]);
+    if (theirs) await c.query("update jobs set employee_id = $1 where id = $2", [employee, theirs.id]);
+    const [truth] = (await c.query(
+      `select (select count(*)::int from job_services where job_id = $1) as services, (select count(*)::int from job_photos where job_id = $1) as photos`,
+      [mine[0].id],
+    )).rows;
+
+    // Hours and pay: theirs, a coworker's, and another member's employee's.
+    await c.query("insert into ops.time_entries (employee_id, clock_in, clock_out, member_id) values ($1, now() - interval '2 hours', now(), $3), ($2, now() - interval '2 hours', now(), $3), ('t-elsewhere', now() - interval '2 hours', now(), $4)", [employee, coworker, me.id, other.id]);
+    await c.query("insert into ops.pay_rates (employee_id, hourly_cents, member_id) values ($1, 2000, $3), ($2, 2500, $3), ('t-elsewhere', 3000, $4)", [employee, coworker, me.id, other.id]);
+    // Lena chats and their notices: theirs, a coworker's, their employer's own, and another member's employee's.
+    const chats = (await c.query(
+      "insert into ops.conversations (channel, external_thread_id, status, member_id) values ('lena', $1, 'open', $3), ('lena', $2, 'open', $3), ('lena', 'm-own', 'open', $3), ('lena', 't-elsewhere', 'open', $4) returning id, external_thread_id",
+      [employee, coworker, me.id, other.id],
+    )).rows as { id: string; external_thread_id: string }[];
+    const chatOf = (t: string) => chats.find((x) => x.external_thread_id === t)!.id;
+    for (const ch of chats) await c.query("insert into ops.messages (conversation_id, direction, author, body, status, member_id) values ($1, 'out', 'system', 'test', 'sent', $2)", [ch.id, ch.external_thread_id === "t-elsewhere" ? other.id : me.id]);
+    await c.query("insert into ops.notifications (user_id, channel, event_type, title, body, member_id) values ($1, 'chat', 'jobs', 't', 'b', $3), ($2, 'chat', 'jobs', 't', 'b', $3), (gen_random_uuid(), 'chat', 'waiting', 't', 'b', $3)", [employee, coworker, me.id]);
+
+    await c.query(`set local role ${EMPLOYEE_ROLE}`);
+    await c.query("select set_config($1, $2, true), set_config($3, $4, true)", [SETTING, me.id, EMPLOYEE_SETTING, employee]);
+    const who = `${me.name}'s employee`;
+
+    const jobs = (await c.query("select id from jobs")).rows.map((r) => r.id);
+    check(`${who}: sees only the one job assigned to them (not a coworker's, not another member's)`, jobs.length === 1 && jobs[0] === mine[0].id, `saw ${jobs.length}`);
+    const [seen] = (await c.query(
+      `select (select count(*)::int from job_services) as services, (select count(*)::int from job_services where job_id <> $1) as other_services,
+              (select count(*)::int from job_photos) as photos, (select count(*)::int from job_photos where job_id <> $1) as other_photos,
+              (select array_agg(id) from clients) as clients, (select array_agg(id) from properties) as properties`,
+      [mine[0].id],
+    )).rows;
+    check(`${who}: that job's whole checklist and its photos, nothing else`, seen.services === truth.services && seen.other_services === 0 && seen.photos === truth.photos && seen.other_photos === 0, JSON.stringify(seen));
+    check(`${who}: only that job's client and property`, (seen.clients ?? []).length === 1 && seen.clients[0] === mine[0].client_id && (seen.properties ?? []).length === 1 && seen.properties[0] === mine[0].property_id);
+    const [client] = (await c.query("select name, phone from clients")).rows;
+    check(`${who}: can read the client's name and phone`, typeof client?.name === "string");
+
+    const money = [
+      "select quote_cents from jobs",
+      "select rate_cents from job_services",
+      "select amount_cents from job_services",
+      "select * from jobs",
+      "select email from clients",
+      "select billing_address from clients",
+      "select lawn_polygon from properties",
+      "select * from client_invoices",
+      "select * from invoice_lines",
+      "select * from client_payments",
+      "select * from expenses",
+      "select * from vendors",
+      "select * from material_groups",
+      "select * from materials",
+      "select * from supplier_receipts",
+      "select * from supplier_receipt_lines",
+      "select * from services",
+      "select * from service_packages",
+      "select * from quote_requests",
+      "select * from schedules",
+      "select * from members",
+      "select * from ops.events",
+      "select * from ops.audit_log",
+      "select * from ops.emails",
+    ];
+    for (const sqlText of money) check(`${who}: refused: ${sqlText}`, /permission denied/.test(await refused(c, sqlText)));
+    const writes = [
+      "update jobs set notes = 'x'",
+      "update jobs set employee_id = null",
+      "update jobs set scheduled_for = scheduled_for + 1",
+      "update jobs set quote_cents = 0",
+      "insert into jobs (client_id, property_id) values (gen_random_uuid(), gen_random_uuid())",
+      "delete from jobs",
+      "update job_services set rate_cents = 0",
+      "update job_services set name = 'x'",
+      "delete from job_services",
+      "update job_photos set kind = 'after'",
+      "delete from job_photos",
+      "update clients set phone = 'x'",
+      "update properties set address = 'x'",
+      "truncate jobs",
+      "create table sneaky (id int)",
+    ];
+    for (const sqlText of writes) check(`${who}: refused: ${sqlText}`, /permission denied/.test(await refused(c, sqlText)));
+
+    // What they may change, only on their own job, and only as far as the lock allows.
+    const changed = async (sqlText: string, params: unknown[] = []) => {
+      await c.query("savepoint w");
+      try {
+        const r = await c.query(sqlText, params);
+        await c.query("release savepoint w");
+        return r.rowCount ?? 0;
+      } catch (err) {
+        await c.query("rollback to savepoint w");
+        return `refused: ${(err as Error).message}`;
+      }
+    };
+    check(`${who}: can't change a coworker's job`, (await changed("update jobs set status = 'in_progress' where id = $1", [mine[1].id])) === 0);
+    if (theirs) check(`${who}: can't change another member's job`, (await changed("update jobs set status = 'in_progress' where id = $1", [theirs.id])) === 0);
+    check(`${who}: can't cancel or bill their job`, String(await changed("update jobs set status = 'canceled' where id = $1", [mine[0].id])).startsWith("refused") && String(await changed("update jobs set status = 'invoiced' where id = $1", [mine[0].id])).startsWith("refused"));
+    check(`${who}: can't tick a coworker's checklist`, (await changed("update job_services set done = true where job_id = $1", [mine[1].id])) === 0);
+    check(`${who}: can tick their job's checklist`, (await changed("update job_services set done = true, updated_at = now() where job_id = $1", [mine[0].id])) === truth.services);
+    check(`${who}: can't add a photo to a coworker's job`, String(await changed("insert into job_photos (member_id, job_id, image_url, kind) values ($1, $2, 'https://x', 'before')", [me.id, mine[1].id])).startsWith("refused"));
+    check(`${who}: can't add a photo as another member's`, String(await changed("insert into job_photos (member_id, job_id, image_url, kind) values ($1, $2, 'https://x', 'before')", [other.id, mine[0].id])).startsWith("refused"));
+    check(`${who}: can add a photo to their job`, (await changed("insert into job_photos (member_id, job_id, image_url, image_key, kind) values ($1, $2, 'https://x', 'k', 'before') returning id", [me.id, mine[0].id])) === 1);
+
+    // Pilot Light's own tables: only their own route and uploads, as their employer's.
+    const [ops] = (await c.query(
+      `select (select count(*)::int from ops.route_days where user_id <> $1) as others_days,
+              (select count(*)::int from ops.route_defaults where user_id <> $1) as others_defaults,
+              (select count(*)::int from ops.uploads where uploaded_by <> $1) as others_uploads,
+              (select count(*)::int from ops.addons) as addons`,
+      [employee],
+    )).rows;
+    check(`${who}: sees no one else's routes or uploads in Pilot Light's tables`, ops.others_days === 0 && ops.others_defaults === 0 && ops.others_uploads === 0, JSON.stringify(ops));
+    check(`${who}: can save their own route`, (await changed("insert into ops.route_days (user_id, day, member_id) values ($1, current_date, $2)", [employee, me.id])) === 1);
+    check(`${who}: can't save a route as someone else`, String(await changed("insert into ops.route_days (user_id, day, member_id) values ($1, current_date + 1, $2)", [coworker, me.id])).startsWith("refused"));
+    check(`${who}: can't save a route as another member's`, String(await changed("insert into ops.route_days (user_id, day, member_id) values ($1, current_date + 2, $2)", [employee, other.id])).startsWith("refused"));
+    check(`${who}: can't record an upload as someone else`, String(await changed("insert into ops.uploads (key, url, uploaded_by, member_id) values ('k-test', 'https://x', $1, $2)", [coworker, me.id])).startsWith("refused"));
+    const [time] = (await c.query("select (select array_agg(employee_id) from ops.time_entries) as shifts, (select array_agg(employee_id) from ops.pay_rates) as pay")).rows;
+    check(`${who}: sees only their own hours and pay`, String(time.shifts) === employee && String(time.pay) === employee, JSON.stringify(time));
+    for (const [what, text] of [
+      ["hours", "update ops.time_entries set clock_in = clock_in - interval '1 hour'"],
+      ["pay", "update ops.pay_rates set hourly_cents = 9900"],
+    ]) {
+      check(`${who}: can't change their own ${what}`, /permission denied/.test(await refused(c, text)));
+    }
+    // Their own chat with Lena and its notices: nobody else's.
+    const [chat] = (await c.query(
+      "select (select array_agg(external_thread_id) from ops.conversations) as threads, (select array_agg(conversation_id) from ops.messages) as said, (select array_agg(user_id) from ops.notifications) as told",
+    )).rows;
+    check(`${who}: sees only their own chat with Lena, its messages and their notices`, String(chat.threads) === employee && String(chat.said) === chatOf(employee) && String(chat.told) === employee, JSON.stringify(chat));
+    check(`${who}: can write in their own chat`, (await changed("insert into ops.messages (conversation_id, direction, author, body, status, member_id) values ($1, 'in', 'owner', 'hi', 'received', $2)", [chatOf(employee), me.id])) === 1);
+    check(`${who}: can't write in a coworker's chat`, String(await changed("insert into ops.messages (conversation_id, direction, author, body, status, member_id) values ($1, 'in', 'owner', 'hi', 'received', $2)", [chatOf(coworker), me.id])).startsWith("refused"));
+    check(`${who}: can't write in their employer's own chat`, String(await changed("insert into ops.messages (conversation_id, direction, author, body, status, member_id) values ($1, 'in', 'owner', 'hi', 'received', $2)", [chatOf("m-own"), me.id])).startsWith("refused"));
+    check(`${who}: can't open a chat as someone else`, String(await changed("insert into ops.conversations (channel, external_thread_id, status, member_id) values ('lena', $1, 'open', $2)", [coworker, me.id])).startsWith("refused"));
+    check(`${who}: can't change a coworker's notices`, (await changed("update ops.notifications set read_at = now() where user_id = $1", [coworker])) === 0);
+    check(`${who}: can't make notices`, /permission denied/.test(await refused(c, "insert into ops.notifications (user_id, channel, event_type, title, body) values (gen_random_uuid(), 'chat', 'jobs', 't', 'b')")));
+    check(`${who}: can't change the business's setup`, /permission denied/.test(await refused(c, "update ops.addons set enabled = false")));
+
+    // Sending back: only their own unfinished job, and then it's gone from them.
+    await c.query("savepoint back");
+    const sent = async (id: string) => (await c.query("select team_send_back($1) as ok", [id])).rows[0].ok as boolean;
+    check(`${who}: can't send back a coworker's job`, !(await sent(mine[1].id)));
+    if (theirs) check(`${who}: can't send back another member's job`, !(await sent(theirs.id)));
+    check(`${who}: can send their job back`, await sent(mine[0].id));
+    const [gone] = (await c.query("select count(*)::int as n from jobs")).rows;
+    check(`${who}: a job sent back is no longer theirs to see`, gone.n === 0, `saw ${gone.n}`);
+    await c.query("rollback to savepoint back");
+
+    check(`${who}: can start their job`, (await changed("update jobs set status = 'in_progress', started_at = now() where id = $1", [mine[0].id])) === 1);
+    check(`${who}: can finish their job`, (await changed("update jobs set status = 'done', completed_at = now() where id = $1", [mine[0].id])) === 1);
+    check(`${who}: a finished job can't be changed again`, (await changed("update jobs set status = 'in_progress' where id = $1", [mine[0].id])) === 0);
+    check(`${who}: a finished job can't be sent back`, !(await sent(mine[0].id)));
+
+    // Named as working for the other member (Pilot Light never does: it comes from their login): only that member's job assigned to them.
+    await c.query("select set_config($1, $2, true)", [SETTING, other.id]);
+    const asOther = (await c.query("select id from jobs")).rows.map((r) => r.id);
+    check(`${who}: under another member, never ${me.name}'s jobs`, !asOther.includes(mine[0].id) && !asOther.includes(mine[1].id));
+    // No employee named, or no member named: nothing.
+    await c.query("select set_config($1, $2, true), set_config($3, '', true)", [SETTING, me.id, EMPLOYEE_SETTING]);
+    const [none] = (await c.query("select (select count(*)::int from jobs) + (select count(*)::int from job_services) + (select count(*)::int from clients) + (select count(*)::int from properties) as n")).rows;
+    check(`no employee named: nothing shows`, none.n === 0, `saw ${none.n}`);
+    await c.query("select set_config($1, '', true), set_config($2, $3, true)", [SETTING, EMPLOYEE_SETTING, employee]);
+    const [noMember] = (await c.query("select count(*)::int as n from jobs")).rows;
+    check(`no member named: nothing shows`, noMember.n === 0, `saw ${noMember.n}`);
+    check(`no member named: nothing can be sent back`, !(await sent(mine[1].id)));
+  } finally {
+    await c.query("rollback").catch(() => undefined);
+    c.release();
+  }
+  section(`${me.name}'s employee: only the job assigned to them, never money, only its start, finish, checklist, photos and sending back`, before);
+}
+
 (async () => {
   try {
     const tables = await catalog();
@@ -317,6 +649,10 @@ async function attackOps(ops: { own: string[]; shared: string[] }, me: { id: str
         }
       });
       section("with no member named, the role sees nothing at all", before);
+      if (await employeeCatalog()) {
+        await attackEmployee(members[0], members[1]);
+        await attackEmployee(members[1], members[0]);
+      }
     } else if (tables.length) {
       check("two members to test with (run npm run db:seed)", false, `${members.length} found`);
     }

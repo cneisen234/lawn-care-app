@@ -4,7 +4,9 @@
 //  - invoice-send: an invoice moving to sent (from Manage, Today's "Send all", or Lena's Allow card);
 //  - invoice-remind: Invoicing's daily reminder on an overdue invoice (its reminder count going up);
 //  - quote-send: a quote request moving to quoted, with the member's quoted job for it;
-//  - visit-moved: a visit's new day, only when the member presses Email (an "ask" action, plan.md Step 17).
+//  - visit-moved: a visit's new day, only when the member presses Email (an "ask" action, plan.md Step 17);
+//  - invoice-autopay: Invoicing's daily pass on an invoice whose autopay day has come (Step 13b): its saved card charged;
+//  - invoice-charge-card: the member's "Charge card on file" on a sent or overdue invoice (an "ask" action, Step 13b).
 // Pilot Light has checked who asked and whether they may; this site's own database user isn't bound by the members'
 // row-level security, so every read here is by the record's own member (and the database's composite keys keep a
 // record's links within one member).
@@ -15,9 +17,11 @@ import { db } from "@/lib/db";
 import { clientInvoices, clients, jobs, members, properties, quoteRequests } from "@/lib/db/schema";
 import { SiteActionRefused, type SiteActionHandler } from "@/lib/pilot-light";
 import { EmailError, sendEmail } from "@/lib/email/send";
-import { invoiceEmail, quoteEmail, reminderEmail, visitMovedEmail, type Sender } from "@/lib/email/templates";
+import { autopayFailedEmail, cardChargedEmail, invoiceEmail, quoteEmail, reminderEmail, visitMovedEmail, type Sender } from "@/lib/email/templates";
 import { portalLink, portalToken, tokenHash } from "@/lib/portal-links";
-import { PaymentRefused, startGetPaid } from "@/lib/payments";
+import { autopayDayFor, chargeCardOnFile, memberDay, owed, PaymentRefused, pilotLightPage, savedCardFor, startGetPaid } from "@/lib/payments";
+import { billingPageFor } from "@/lib/billing";
+import { getSignup } from "@/lib/env";
 
 const sender = (m: typeof members.$inferSelect): Sender => ({ businessName: m.businessName, logoUrl: m.logoUrl });
 
@@ -54,10 +58,13 @@ export const invoiceSend: SiteActionHandler = async (req) => {
   if (inv.totalCents <= 0) throw new SiteActionRefused("this invoice has nothing to pay");
   const m = await memberOf(inv.memberId);
   const link = portalLink("invoice", inv.id);
-  await send("invoice", m, to, invoiceEmail(sender(m), { number: inv.number, totalCents: inv.totalCents, dueOn: inv.dueOn, periodStart: inv.periodStart, periodEnd: inv.periodEnd }, link));
+  // The client's autopay (Step 13b), only theirs to turn on: the email says which card and the day it's charged.
+  const autopayOn = m.payoutsEnabled && m.stripeAccountId ? await autopayDayFor(inv, m.timezone) : null;
+  const card = autopayOn ? await savedCardFor(inv.memberId, inv.clientId) : null;
+  await send("invoice", m, to, invoiceEmail(sender(m), { number: inv.number, totalCents: inv.totalCents, dueOn: inv.dueOn, periodStart: inv.periodStart, periodEnd: inv.periodEnd }, link, autopayOn && card ? { card: card.label, on: autopayOn } : null));
   await db
     .update(clientInvoices)
-    .set({ status: "sent", sentAt: new Date(), portalTokenHash: tokenHash(portalToken("invoice", inv.id)), updatedAt: new Date() })
+    .set({ status: "sent", sentAt: new Date(), portalTokenHash: tokenHash(portalToken("invoice", inv.id)), autopayOn: autopayOn && card ? autopayOn : null, updatedAt: new Date() })
     .where(and(eq(clientInvoices.id, inv.id), eq(clientInvoices.memberId, inv.memberId)));
   return { message: `emailed invoice #${inv.number} to ${client?.name ?? to.email}` };
 };
@@ -66,6 +73,7 @@ export const invoiceRemind: SiteActionHandler = async (req) => {
   if (req.operation !== "update") throw new SiteActionRefused("this only sends a reminder");
   const { inv, client, to } = await invoiceFor(req.id);
   if (inv.status !== "overdue") throw new SiteActionRefused("only an overdue invoice gets a reminder");
+  if (inv.autopayOn) throw new SiteActionRefused("autopay pays it on its day");
   const count = Number(req.values?.reminders_sent);
   // The next reminder only (a repeated or stale request never sends twice).
   if (!Number.isInteger(count) || count !== inv.remindersSent + 1) throw new SiteActionRefused("that reminder was already sent");
@@ -77,6 +85,64 @@ export const invoiceRemind: SiteActionHandler = async (req) => {
     .set({ remindersSent: count, lastReminderAt: new Date(), portalTokenHash: tokenHash(portalToken("invoice", inv.id)), updatedAt: new Date() })
     .where(and(eq(clientInvoices.id, inv.id), eq(clientInvoices.memberId, inv.memberId)));
   return { message: `reminded ${client?.name ?? to.email} about invoice #${inv.number}` };
+};
+
+/**
+ * invoice-autopay: Invoicing's daily pass (Pilot Light) on an invoice whose autopay day has come (Step 13b). Its day is
+ * cleared first, so a charge is never tried twice; then what's owed is charged to the client's saved card and they're
+ * emailed a receipt. A charge that doesn't go through emails them a link to pay, and is refused here so the member is
+ * told. Nothing is charged before the day the client was told, or once they've turned autopay off.
+ */
+/** Stripe's words to the cardholder ("Your card was declined."), said to the business ("the card was declined"). */
+const toBusiness = (stripeWords: string) => stripeWords.replace(/[.\s]*$/, "").replace(/^Your card/, "the card").replace(/^Your /, "the ");
+
+export const invoiceAutopay: SiteActionHandler = async (req) => {
+  if (req.operation !== "update" || req.values?.autopay_on !== null) throw new SiteActionRefused("this only runs an invoice's autopay");
+  const { inv, to } = await invoiceFor(req.id);
+  const m = await memberOf(inv.memberId);
+  if (!inv.autopayOn || inv.autopayOn > memberDay(m.timezone)) throw new SiteActionRefused("this invoice has no autopay due today");
+  // Claimed by clearing its day: a second run at the same moment finds it cleared and charges nothing.
+  const [claimed] = await db
+    .update(clientInvoices)
+    .set({ autopayOn: null, updatedAt: new Date() })
+    .where(and(eq(clientInvoices.id, inv.id), eq(clientInvoices.memberId, inv.memberId), eq(clientInvoices.autopayOn, inv.autopayOn)))
+    .returning({ id: clientInvoices.id });
+  if (!claimed) return { message: `autopay for invoice #${inv.number} was already handled` };
+  const card = await savedCardFor(inv.memberId, inv.clientId);
+  const link = portalLink("invoice", inv.id);
+  try {
+    const r = await chargeCardOnFile(inv.id, "autopay");
+    await send("purchase_confirmation", m, to, cardChargedEmail(sender(m), { number: inv.number, amountCents: r.amountCents, card: r.card, autopay: true }, link)).catch(() => {});
+    return { message: `autopay charged ${r.card} for invoice #${inv.number}` };
+  } catch (err) {
+    if (!(err instanceof PaymentRefused)) throw err;
+    // Only a real decline is the client's to fix (no card, autopay off or already paid: nothing to tell them).
+    if (card?.autopay && ["sent", "overdue"].includes(inv.status)) {
+      const due = await owed(inv);
+      if (due > 0) await send("payment_reminder", m, to, autopayFailedEmail(sender(m), { number: inv.number, amountCents: due, card: card.label, reason: err.message, dueOn: inv.dueOn }, link)).catch(() => {});
+    }
+    throw new SiteActionRefused(toBusiness(err.message));
+  }
+};
+
+/**
+ * invoice-charge-card: the member pressed "Charge card on file" on a sent or overdue invoice (or allowed Lena's card),
+ * having seen the card and the amount (Step 13b). What's owed is charged to the client's saved card and they're emailed
+ * a receipt; a decline is said back to the member in Stripe's words.
+ */
+export const invoiceChargeCard: SiteActionHandler = async (req) => {
+  if (req.operation !== "ask") throw new SiteActionRefused("this only charges a customer's card on file");
+  const { inv, client, to } = await invoiceFor(req.id);
+  const m = await memberOf(inv.memberId);
+  try {
+    const r = await chargeCardOnFile(inv.id, "business");
+    await db.update(clientInvoices).set({ autopayOn: null, updatedAt: new Date() }).where(and(eq(clientInvoices.id, inv.id), eq(clientInvoices.memberId, inv.memberId)));
+    await send("purchase_confirmation", m, to, cardChargedEmail(sender(m), { number: inv.number, amountCents: r.amountCents, card: r.card, autopay: false }, portalLink("invoice", inv.id))).catch(() => {});
+    return { message: `charged ${client?.name ?? "the customer"}'s ${r.card}` };
+  } catch (err) {
+    if (err instanceof PaymentRefused) throw new SiteActionRefused(toBusiness(err.message));
+    throw err;
+  }
 };
 
 export const quoteSend: SiteActionHandler = async (req) => {
@@ -129,5 +195,30 @@ export const getPaid: SiteActionHandler = async (req) => {
   } catch (err) {
     if (err instanceof PaymentRefused) throw new SiteActionRefused(err.message);
     throw err;
+  }
+};
+
+/**
+ * billing: a member's Billing in Pilot Light (Settings, or the past-due banner; Step 21, Part 3). Stripe's own billing
+ * page for their subscription, back to the page in Pilot Light they came from (only ever Pilot Light's own address).
+ * Refused for a member with no subscription in Stripe (comped, or added by hand), and before the settings exist.
+ */
+export const billing: SiteActionHandler = async (req) => {
+  if (req.operation !== "update" || !req.id) throw new SiteActionRefused("this only opens a member's own billing");
+  const keys = getSignup();
+  if (!keys) throw new SiteActionRefused("billing isn't available");
+  let back: string;
+  try {
+    back = pilotLightPage(req.values?.return_url);
+  } catch (err) {
+    throw new SiteActionRefused((err as Error).message);
+  }
+  const [m] = await db.select().from(members).where(eq(members.id, req.id)).limit(1);
+  if (!m?.stripeCustomerId || m.comped) throw new SiteActionRefused("this account has no subscription to manage");
+  try {
+    return { url: await billingPageFor({ ...m, stripeCustomerId: m.stripeCustomerId }, back) };
+  } catch (err) {
+    console.error(`[billing] Stripe didn't open its billing page: ${(err as Error).message}`);
+    throw new SiteActionRefused("Billing isn't available right now. Try again in a moment.");
   }
 };

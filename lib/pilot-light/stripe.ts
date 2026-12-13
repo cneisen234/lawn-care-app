@@ -7,6 +7,9 @@
 // key; there is no platform fee on any charge. Pilot Light refunds (its Stripe connector, as
 // the member's account).
 //
+// Also a SaaS product's own subscriptions (lawn-care-app/plan.md Step 21): Stripe's own payment page (Checkout)
+// for a new member's plan, on the product's own Stripe account.
+//
 // Also the ONE copy of Stripe's webhook signature check: Pilot Light's own Stripe webhooks use
 // it too (lib/payments/stripe/webhook.ts). Standalone: only Node's crypto and fetch.
 
@@ -113,23 +116,149 @@ export const getMemberAccount = (secretKey: string, accountId: string) => stripe
  */
 export async function chargeOnMemberAccount(
   secretKey: string,
-  input: { account: string; amountCents: number; currency?: string; description: string; receiptEmail: string | null; metadata: Record<string, string>; idempotencyKey: string },
-): Promise<{ id: string; clientSecret: string }> {
+  input: {
+    account: string;
+    amountCents: number;
+    currency?: string;
+    description: string;
+    receiptEmail: string | null;
+    metadata: Record<string, string>;
+    idempotencyKey: string;
+    /** The customer on the member's account (saveCustomer) the payment is for: needed to save the card, or to use a saved one. */
+    customer?: string;
+    /** The customer chose to save the card they pay with, for later payments made without them there (autopay). */
+    saveCard?: boolean;
+    /**
+     * A saved card, charged now: by the customer on their invoice (one tap; their bank may still ask them to confirm,
+     * status "requires_action"), or with `offSession` without them there (autopay, the member's "Charge card on file").
+     */
+    paymentMethod?: string;
+    offSession?: boolean;
+  },
+): Promise<{ id: string; clientSecret: string; status: string }> {
   if (!Number.isInteger(input.amountCents) || input.amountCents < 50) throw new StripeCallError("The amount is too small to pay by card.", 400, "amount_too_small");
-  const pi = await stripe<{ id: string; client_secret: string }>(
+  const charging = Boolean(input.paymentMethod);
+  const pi = await stripe<{ id: string; client_secret: string; status: string }>(
     secretKey,
     "/payment_intents",
     {
       amount: input.amountCents,
       currency: input.currency ?? "usd",
-      automatic_payment_methods: { enabled: true },
+      // A saved card is named; otherwise Stripe's Payment Element offers what the account takes.
+      ...(input.paymentMethod ? { payment_method: input.paymentMethod, payment_method_types: { 0: "card" } } : { automatic_payment_methods: { enabled: true } }),
+      customer: input.customer,
+      setup_future_usage: input.saveCard ? "off_session" : undefined,
+      // A saved card is charged at once (a decline comes back as an error); off-session when the customer isn't there.
+      confirm: charging ? true : undefined,
+      off_session: charging && input.offSession ? true : undefined,
       description: input.description.slice(0, 1000),
       receipt_email: input.receiptEmail ?? undefined,
       metadata: input.metadata,
     },
     { account: input.account, idempotencyKey: input.idempotencyKey },
   );
-  return { id: pi.id, clientSecret: pi.client_secret };
+  return { id: pi.id, clientSecret: pi.client_secret, status: pi.status };
+}
+
+/**
+ * A member's customer as a Stripe customer on the member's own account (lawn-care-app/plan.md Step 13b), so a card
+ * they choose to save is kept there. `key`: the site's own id for them, so a double press makes ONE customer.
+ */
+export async function saveCustomer(secretKey: string, input: { account: string; name: string | null; email: string | null; metadata: Record<string, string>; key: string }): Promise<string> {
+  const c = await stripe<{ id: string }>(
+    secretKey,
+    "/customers",
+    { name: input.name ?? undefined, email: input.email ?? undefined, metadata: input.metadata },
+    { account: input.account, idempotencyKey: `customer-${input.key}` },
+  );
+  return c.id;
+}
+
+/** A saved card, as Stripe has it: what to show ("Visa ending 4242", its expiry). Never the card number. */
+export type SavedCard = { id: string; card?: { brand?: string; last4?: string; exp_month?: number; exp_year?: number } };
+
+export const getSavedCard = (secretKey: string, account: string, paymentMethod: string) =>
+  stripe<SavedCard>(secretKey, `/payment_methods/${encodeURIComponent(paymentMethod)}`, {}, { account, method: "GET" });
+
+/** Removes a saved card from its customer on the member's account: it can't be charged again. */
+export async function removeSavedCard(secretKey: string, account: string, paymentMethod: string): Promise<void> {
+  await stripe(secretKey, `/payment_methods/${encodeURIComponent(paymentMethod)}/detach`, {}, { account });
+}
+
+// ---- A SaaS product's subscriptions (Step 21) ----
+
+/**
+ * A new member's subscription: Stripe's own payment page (Checkout) for one plan (a price id from the site's own
+ * settings, never from the browser), on the product's own Stripe account. What they told the sign-up form rides
+ * along as metadata on the session and its subscription, so Stripe's messages carry it to the site's webhook,
+ * which writes their member row only once they've paid. A free trial, if any, is set on the price in Stripe.
+ */
+export async function startSubscriptionCheckout(
+  secretKey: string,
+  input: { priceId: string; metadata: Record<string, string>; successUrl: string; cancelUrl: string } & ({ email: string } | { customer: string }),
+): Promise<{ id: string; url: string }> {
+  const session = await stripe<{ id: string; url: string | null }>(secretKey, "/checkout/sessions", {
+    mode: "subscription",
+    line_items: { "0": { price: input.priceId, quantity: "1" } },
+    // A new member: the email they signed up with. A returning one (renewing): their own customer in Stripe.
+    ...("customer" in input ? { customer: input.customer } : { customer_email: input.email }),
+    metadata: input.metadata,
+    subscription_data: { metadata: input.metadata },
+    success_url: input.successUrl,
+    cancel_url: input.cancelUrl,
+  });
+  if (!session.url) throw new StripeCallError("Stripe didn't give a payment page.", 502, null);
+  return { id: session.id, url: session.url };
+}
+
+/**
+ * Stripe's own billing page (the customer portal) for one customer: their card, receipts, plan and cancelling, as
+ * set in Stripe's settings. Single use and short-lived, so made on each press; `returnUrl` is where its back link goes.
+ */
+export async function billingPortal(secretKey: string, input: { customer: string; returnUrl: string }): Promise<string> {
+  const session = await stripe<{ url: string }>(secretKey, "/billing_portal/sessions", { customer: input.customer, return_url: input.returnUrl });
+  return session.url;
+}
+
+/** A subscription as Stripe has it now: who, its state, its plan and when the paid-for time runs out. */
+export type SubscriptionNow = { id: string; customer: string; status: string; priceId: string | null; currentPeriodEnd: Date | null };
+
+type StripeSubscription = {
+  id: string;
+  customer: string | { id: string };
+  status: string;
+  current_period_end?: number;
+  items?: { data?: { price?: { id?: string }; current_period_end?: number }[] };
+};
+
+/**
+ * A subscription's current state, read from Stripe rather than taken from a message: Stripe may send its messages
+ * out of order or more than once, and the current state is right whichever arrives. (The period's end sits on the
+ * subscription in Stripe's older API versions and on its item in newer ones.)
+ */
+export async function getSubscription(secretKey: string, id: string): Promise<SubscriptionNow> {
+  const sub = await stripe<StripeSubscription>(secretKey, `/subscriptions/${encodeURIComponent(id)}`, {}, { method: "GET" });
+  const item = sub.items?.data?.[0];
+  const end = sub.current_period_end ?? item?.current_period_end;
+  return { id: sub.id, customer: typeof sub.customer === "string" ? sub.customer : sub.customer.id, status: sub.status, priceId: item?.price?.id ?? null, currentPeriodEnd: end ? new Date(end * 1000) : null };
+}
+
+/** One plan as Stripe has it: its product's name and its recurring price. Never written into a site's code. */
+export type SubscriptionPlan = { id: string; name: string; amountCents: number; currency: string; interval: "day" | "week" | "month" | "year"; intervalCount: number };
+
+type StripePrice = { id: string; active: boolean; unit_amount: number | null; currency: string; recurring: { interval: SubscriptionPlan["interval"]; interval_count: number } | null; product: { name?: string } | string };
+
+/**
+ * The site's plans, read from Stripe in the order given (for a choice on the sign-up page). A price that's been
+ * archived, isn't recurring or has no fixed amount is left out, since Checkout couldn't sell it.
+ */
+export async function subscriptionPlans(secretKey: string, priceIds: string[]): Promise<SubscriptionPlan[]> {
+  const prices = await Promise.all(priceIds.map((id) => stripe<StripePrice>(secretKey, `/prices/${encodeURIComponent(id)}`, { expand: { "0": "product" } }, { method: "GET" })));
+  return prices.flatMap((p) =>
+    p.active && p.recurring && p.unit_amount != null && typeof p.product === "object" && p.product.name
+      ? [{ id: p.id, name: p.product.name, amountCents: p.unit_amount, currency: p.currency, interval: p.recurring.interval, intervalCount: p.recurring.interval_count }]
+      : [],
+  );
 }
 
 // ---- Stripe's webhook signature ----

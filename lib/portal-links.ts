@@ -1,4 +1,5 @@
-// The links in the emails to members' customers: an invoice or a quote, opened without signing in. Each link is
+// The links in the emails to members' customers: an invoice or a quote (and from an invoice, their history), opened
+// without signing in. Each link is
 // the record's id and a signature over it (HMAC-SHA256 with PORTAL_LINK_SECRET), so it can't be guessed or changed
 // to another record, and every email for the same record carries the same working link (a reminder never breaks
 // the first email's link). The client portal (plan.md Step 14) checks it with `verifyPortalToken`.
@@ -7,7 +8,8 @@ import "server-only";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { getPortalLinkSecret, getSiteUrl } from "@/lib/env";
 
-export type PortalKind = "invoice" | "quote";
+/** `client`: a client's history (their visits and invoices), linked from the invoice they were emailed. */
+export type PortalKind = "invoice" | "quote" | "client";
 
 const sign = (kind: PortalKind, id: string) => createHmac("sha256", getPortalLinkSecret()).update(`${kind}:${id}`).digest("base64url").slice(0, 32);
 

@@ -71,6 +71,104 @@
       "when": 1795370081058,
       "tag": "0009_skip_days",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796231232121,
+      "tag": "0010_team",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796232818130,
+      "tag": "0011_team_work",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796233563578,
+      "tag": "0012_team_lawn_size",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796654613492,
+      "tag": "0013_materials",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1796656285430,
+      "tag": "0014_supplier_receipts",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1796660410957,
+      "tag": "0015_estimate_budget",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1796671722614,
+      "tag": "0016_expense_receipt",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1796818309425,
+      "tag": "0017_subscription_plan",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1796865624945,
+      "tag": "0018_billing_link_sends",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796906500797,
+      "tag": "0019_member_hours_grant",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796907149480,
+      "tag": "0020_expense_mileage",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797099433291,
+      "tag": "0021_saved_cards",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1797099624758,
+      "tag": "0022_saved_cards_scope",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1797110562333,
+      "tag": "0023_saved_cards_client_link",
+      "breakpoints": true
     }
   ]
 }

@@ -27,7 +27,7 @@ async function Pay({ params }: { params: Promise<{ token: string }> }) {
         <span className="font-semibold tabular-nums text-[var(--charcoal)]">{money(view.amountCents > 0 ? view.amountCents : view.totalCents)}</span>
       </div>
       {view.amountCents > 0 ? (
-        <PayForm token={token} />
+        <PayForm token={token} businessName={view.businessName} replaces={view.savedCard} />
       ) : (
         <p role="status" className="mt-6 rounded-xl bg-[var(--forest-soft)] px-4 py-3 font-semibold text-[var(--forest-deep)]">
           Paid in full. Thank you!

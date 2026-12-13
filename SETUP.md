@@ -146,9 +146,14 @@ The Vercel project exists since M3.
 Done once the site loads on its domain and `site:check` passes.
 
 ### M10: Prices (Step 24)
-In Stripe: **Product catalog → Add product** → the plan(s) and their recurring prices → give Claude the price IDs.
+Needs M4's keys first (the same Stripe account). Until both of these are in, the Sign up page doesn't exist.
+1. In Stripe: **Product catalog → Add product** → each plan, its name as members should see it, and a **recurring** price. A free trial, if any, is set on the price.
+2. Each price's ID (`price_…`) → `STRIPE_PRICE_IDS`, comma-separated, the default plan first.
+3. **Developers → Webhooks → Add endpoint:** events on **Your account**, at `<this site's address>/api/stripe/subscriptions`, events `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted` → its **Signing secret** (`whsec_…`) → `STRIPE_WEBHOOK_SECRET`.
+4. Both into `.env.local` and the Vercel project's env vars (the signing secret marked **Sensitive**); never in chat. Restart the dev server.
+5. **Settings → Billing → Customer portal** (Stripe's own billing page, which members reach from Pilot Light's Settings → Billing and from the emailed link): turn on **Update payment methods**, **View invoice history**, **Cancel subscriptions** (at the end of the period), and **Switch plans** with every plan from step 1 if there is more than one. Set the business name and the link back to this site. **Save**.
 
-Done once the Pricing page and Checkout show them.
+Done once the Pricing page and Checkout show them, a test sign-up with Stripe's test card comes back to "Check your email", and that member's Settings → Billing → Manage billing opens Stripe's billing page.
 
 ### M11: Stripe live (Step 24)
 **Activate account** (business details, bank, identity), live Connect, live webhooks; live keys go straight into Vercel env vars (never in chat).

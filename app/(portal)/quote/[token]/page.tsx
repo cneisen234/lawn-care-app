@@ -11,6 +11,16 @@ import { QuoteAnswer } from "./answer";
 
 export const metadata = { title: "Quote", robots: { index: false } };
 
+const count = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 2 });
+
+/** How a line's price adds up, in the client's words: "11,886 sq ft at $2.59 per 1,000 sq ft", "2 hours at $38.79 an hour". */
+function lineSays(l: { pricing: "hourly" | "per_visit" | "per_sqft"; quantity: number; rateCents: number }): string | undefined {
+  if (l.pricing === "per_sqft") return `${count(l.quantity)} sq ft at ${money(l.rateCents)} per 1,000 sq ft`;
+  if (l.quantity === 1) return undefined;
+  if (l.pricing === "hourly") return `${count(l.quantity)} hours at ${money(l.rateCents)} an hour`;
+  return `${count(l.quantity)} visits at ${money(l.rateCents)} a visit`;
+}
+
 async function Quote({ params }: { params: Promise<{ token: string }> }) {
   await connection();
   const { token } = await params;
@@ -31,7 +41,7 @@ async function Quote({ params }: { params: Promise<{ token: string }> }) {
         <PortalCard title="What's included">
           <div>
             {q.lines.map((l, i) => (
-              <PortalRow key={i} label={l.name} sub={l.quantity !== 1 ? `${l.quantity} × ${money(l.rateCents)}` : undefined}>
+              <PortalRow key={i} label={l.name} sub={lineSays(l)}>
                 {money(l.amountCents)}
               </PortalRow>
             ))}

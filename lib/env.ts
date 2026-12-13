@@ -35,6 +35,11 @@ const schema = z.object({
   STRIPE_SECRET_KEY: optionalKey,
   STRIPE_PUBLISHABLE_KEY: optionalKey,
   STRIPE_CONNECT_WEBHOOK_SECRET: optionalKey, // the signing secret of the webhook endpoint for connected accounts
+  // M10: the App's own subscriptions (sign up and billing, plan.md Step 21), on the same Stripe account. The plans'
+  // price ids, comma-separated (the first is the default; the Pricing page links to /signup?plan=<price id>), and
+  // the signing secret of the webhook endpoint for the account's own events. Both or neither; they need M4's keys.
+  STRIPE_PRICE_IDS: optionalKey,
+  STRIPE_WEBHOOK_SECRET: optionalKey,
   // Gate M5a: Google reCAPTCHA v3 (the request form, plan.md Step 14b). Both or neither.
   RECAPTCHA_SITE_KEY: optionalKey,
   RECAPTCHA_SECRET_KEY: optionalKey,
@@ -116,6 +121,26 @@ export function getStripe(): StripeKeys | null {
   if (!webhookSecret.startsWith("whsec_")) throw new InvalidEnvError("STRIPE_CONNECT_WEBHOOK_SECRET", "not a webhook signing secret (it starts with whsec_)", "M4");
   if (secretKey.startsWith("sk_test_") !== publishableKey.startsWith("pk_test_")) throw new InvalidEnvError("STRIPE_PUBLISHABLE_KEY", "from the other mode (test and live keys can't be mixed)", "M4");
   return { secretKey, publishableKey, webhookSecret };
+}
+
+export type SignupKeys = { secretKey: string; priceIds: string[]; webhookSecret: string };
+
+/**
+ * The App's subscriptions (gate M10, on M4's account), or null before they exist: then the sign-up page doesn't
+ * exist and nothing links to it. Some but not all of them is a setup mistake, and fails loudly.
+ */
+export function getSignup(): SignupKeys | null {
+  const { STRIPE_PRICE_IDS: prices, STRIPE_WEBHOOK_SECRET: webhookSecret } = env;
+  if (!prices && !webhookSecret) return null;
+  if (!prices) throw new MissingEnvError("STRIPE_PRICE_IDS", "M10");
+  if (!webhookSecret) throw new MissingEnvError("STRIPE_WEBHOOK_SECRET", "M10");
+  const priceIds = prices.split(",").map((p) => p.trim()).filter(Boolean);
+  const bad = priceIds.find((p) => !/^price_[A-Za-z0-9]+$/.test(p));
+  if (!priceIds.length || bad) throw new InvalidEnvError("STRIPE_PRICE_IDS", `not a list of Stripe price ids${bad ? ` ("${bad}")` : ""} (each starts with price_)`, "M10");
+  if (!webhookSecret.startsWith("whsec_")) throw new InvalidEnvError("STRIPE_WEBHOOK_SECRET", "not a webhook signing secret (it starts with whsec_)", "M10");
+  const stripe = getStripe();
+  if (!stripe) throw new MissingEnvError("STRIPE_SECRET_KEY", "M4 (subscriptions run on the App's Stripe account)");
+  return { secretKey: stripe.secretKey, priceIds, webhookSecret };
 }
 
 export type RecaptchaKeys = { siteKey: string; secretKey: string };

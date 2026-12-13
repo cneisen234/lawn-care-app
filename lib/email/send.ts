@@ -11,8 +11,8 @@ export type Email = {
   to: { email: string; name?: string | null };
   /** The member's business name (the sender's name the customer sees). */
   fromName: string;
-  /** The member's own email: where the customer's reply goes. */
-  replyTo: { email: string; name?: string | null };
+  /** The member's own email: where the customer's reply goes. None for the App's own email to a member. */
+  replyTo: { email: string; name?: string | null } | null;
   subject: string;
   html: string;
   text: string;
@@ -27,7 +27,7 @@ export async function sendEmail(e: Email): Promise<void> {
     body: JSON.stringify({
       personalizations: [{ to: [{ email: e.to.email, ...(e.to.name ? { name: e.to.name } : {}) }] }],
       from: { email: getEmailFrom(), name: e.fromName },
-      reply_to: { email: e.replyTo.email, ...(e.replyTo.name ? { name: e.replyTo.name } : {}) },
+      ...(e.replyTo ? { reply_to: { email: e.replyTo.email, ...(e.replyTo.name ? { name: e.replyTo.name } : {}) } } : {}),
       subject: e.subject,
       content: [
         { type: "text/plain", value: e.text },

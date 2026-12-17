@@ -37,7 +37,6 @@ export const NAV_CATEGORIES: Record<string, string> = {
   leads_forms: "Get a quote",
   delivery_tracking: "Track",
   multi_location: "Locations",
-  hiring: "Careers",
   documents: "Forms",
 };
 

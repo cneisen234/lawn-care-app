@@ -20,7 +20,15 @@ export type Email = {
 
 export class EmailError extends Error {}
 
+// Addresses that can never receive mail (reserved for examples and tests: example.com, .test, .invalid…). Sent, they
+// only bounce, and bounces count against the sending domain's reputation with SendGrid.
+const NEVER_DELIVERED = /@(?:[^@]+\.)?(?:example\.(?:com|net|org)|[^@]+\.(?:test|example|invalid|localhost))$|@(?:example|test|invalid|localhost)$/i;
+
 export async function sendEmail(e: Email): Promise<void> {
+  if (NEVER_DELIVERED.test(e.to.email.trim())) {
+    console.info(`[email] skipped a ${e.kind} email to a test address`);
+    return;
+  }
   const res = await fetch("https://api.sendgrid.com/v3/mail/send", {
     method: "POST",
     headers: { authorization: `Bearer ${getSendgridKey()}`, "content-type": "application/json" },
